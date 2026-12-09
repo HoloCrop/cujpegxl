@@ -2,20 +2,22 @@
 // SPDX-License-Identifier: BSD-3-Clause
 
 // Validates the ISOBMFF container writer: the fixed framing bytes are checked
-// directly, and a real codestream wrapped in the container is decoded with
-// libjxl's public decoder (the path djxl uses) to confirm the boxes are
-// well-formed and the codestream is recovered byte-for-byte.
+// directly, and a bare codestream from libjxl's encoder wrapped in the
+// container is decoded with libjxl's public decoder (the path djxl uses) to
+// confirm the boxes are well-formed and the codestream is recovered
+// byte-for-byte.
 
+#include <array>
+#include <cstddef>
 #include <cstdint>
 #include <vector>
 
 #include <jxl/decode.h>
+#include <jxl/encode.h>
 
 #include <gtest/gtest.h>
 
 #include "container.h"
-
-#include "tools/bitstream/vardct_frame.h"
 
 namespace cujpegxl::bitstream {
 namespace {
@@ -66,19 +68,50 @@ testing::AssertionResult decode(const std::vector<std::uint8_t>& file, Decoded& 
     return testing::AssertionSuccess();
 }
 
-FrameCoefficients make_frame(std::size_t w, std::size_t h) {
-    FrameCoefficients fc{};
-    fc.width = w;
-    fc.height = h;
-    fc.global_scale = 4096;
-    fc.quant_dc = 32;
-    fc.raw_quant_field = 32;
-    const std::size_t blocks{(w / 8) * (h / 8)};
-    for (int c{0}; c < 3; ++c) {
-        fc.dc[c].assign(blocks, 0);
-        fc.ac[c].assign(blocks * 64, 0);
+// A bare JXL codestream (no container) of a `w` x `h` 8-bit RGB gradient,
+// written by libjxl's encoder.
+std::vector<std::uint8_t> encode_codestream(std::uint32_t w, std::uint32_t h) {
+    std::vector<std::uint8_t> rgb(static_cast<std::size_t>(w) * h * 3);
+    for (std::uint32_t y{0}; y < h; ++y) {
+        for (std::uint32_t x{0}; x < w; ++x) {
+            std::uint8_t* const px{&rgb[(static_cast<std::size_t>(y) * w + x) * 3]};
+            px[0] = static_cast<std::uint8_t>(x);
+            px[1] = static_cast<std::uint8_t>(y);
+            px[2] = static_cast<std::uint8_t>(x + y);
+        }
     }
-    return fc;
+
+    JxlEncoder* const enc{JxlEncoderCreate(nullptr)};
+    std::vector<std::uint8_t> out{};
+    bool ok{JxlEncoderUseContainer(enc, JXL_FALSE) == JXL_ENC_SUCCESS};
+    JxlBasicInfo info{};
+    JxlEncoderInitBasicInfo(&info);
+    info.xsize = w;
+    info.ysize = h;
+    info.bits_per_sample = 8;
+    info.num_color_channels = 3;
+    ok = ok && JxlEncoderSetBasicInfo(enc, &info) == JXL_ENC_SUCCESS;
+    JxlColorEncoding color{};
+    JxlColorEncodingSetToSRGB(&color, JXL_FALSE);
+    ok = ok && JxlEncoderSetColorEncoding(enc, &color) == JXL_ENC_SUCCESS;
+    JxlEncoderFrameSettings* const settings{JxlEncoderFrameSettingsCreate(enc, nullptr)};
+    const JxlPixelFormat format{3, JXL_TYPE_UINT8, JXL_NATIVE_ENDIAN, 0};
+    ok = ok &&
+         JxlEncoderAddImageFrame(settings, &format, rgb.data(), rgb.size()) == JXL_ENC_SUCCESS;
+    JxlEncoderCloseInput(enc);
+    std::array<std::uint8_t, 1 << 16> buf{};
+    while (ok) {
+        std::uint8_t* next{buf.data()};
+        std::size_t avail{buf.size()};
+        const JxlEncoderStatus status{JxlEncoderProcessOutput(enc, &next, &avail)};
+        out.insert(out.end(), buf.data(), next);
+        if (status == JXL_ENC_SUCCESS) {
+            break;
+        }
+        ok = status == JXL_ENC_NEED_MORE_OUTPUT;
+    }
+    JxlEncoderDestroy(enc);
+    return ok ? out : std::vector<std::uint8_t>{};
 }
 
 TEST(Container, HeaderMatchesJxlSignatureAndFtyp) {
@@ -141,7 +174,11 @@ TEST(Container, LargeBoxFramingUsesExtendedSize) {
 }
 
 TEST(Container, WrappedCodestreamDecodes) {
-    const std::vector<std::uint8_t> codestream{write_vardct_codestream(make_frame(256, 256))};
+    const std::vector<std::uint8_t> codestream{encode_codestream(256, 256)};
+    // A bare codestream starts with the codestream signature 0xFF 0x0A.
+    ASSERT_GE(codestream.size(), 2u);
+    ASSERT_EQ(codestream[0], 0xff);
+    ASSERT_EQ(codestream[1], 0x0a);
     const std::vector<std::uint8_t> file{write_container(codestream)};
 
     ASSERT_EQ(file.size(), container_size(codestream.size()));
@@ -153,10 +190,14 @@ TEST(Container, WrappedCodestreamDecodes) {
     ASSERT_TRUE(decode(file, out));
     EXPECT_EQ(out.xsize, 256u);
     EXPECT_EQ(out.ysize, 256u);
+    Decoded bare{};
+    ASSERT_TRUE(decode(codestream, bare));
+    EXPECT_EQ(out.pixels, bare.pixels);
 }
 
 TEST(Container, MultiGroupWrappedCodestreamDecodes) {
-    const std::vector<std::uint8_t> codestream{write_vardct_codestream(make_frame(512, 512))};
+    const std::vector<std::uint8_t> codestream{encode_codestream(512, 512)};
+    ASSERT_FALSE(codestream.empty());
     Decoded out{};
     ASSERT_TRUE(decode(write_container(codestream), out));
     EXPECT_EQ(out.xsize, 512u);
