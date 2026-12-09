@@ -52,22 +52,49 @@ __device__ std::uint32_t read_raw(const std::uint64_t* raw, std::uint64_t positi
     return static_cast<std::uint32_t>(window & ((std::uint64_t{1} << n) - 1));
 }
 
-// Tokens one warp codes at a time: eight a lane.
-constexpr std::uint32_t TOKENS_PER_LANE{8};
+// Tokens a stream's worker warp reads and places at a time: four a lane.
+constexpr std::uint32_t TOKENS_PER_LANE{4};
 constexpr std::uint32_t CHUNK{32 * TOKENS_PER_LANE};
-constexpr std::uint32_t WARPS_PER_BLOCK{4};
+// A worker warp each, and for rANS a chain warp each too
+constexpr std::uint32_t STREAMS_PER_BLOCK{4};
 // A token's bits: at most 32 raw bits and a 16-bit renormalization or a prefix code of up to 15
 // bits.
 constexpr std::uint32_t MAX_TOKEN_BITS{48};
 // A chunk's bits behind the writer's pending bits.
 constexpr std::uint32_t CHUNK_WORDS{(63 + CHUNK * MAX_TOKEN_BITS + 63) / 64};
 
-struct WarpScratch {
-    AnsEntryCode code[CHUNK];
+// A stream's chunks pass between its warps through two buffers, a chunk in each: the worker
+// fills one with codes while the chain runs through the other, which holds the renormalizations
+// until the worker has placed its chunk's bits. `ready` counts the chunks whose codes the worker
+// has stored, `done` those the chain has run through, and one more once `final_state` holds the
+// state it ends in.
+struct StreamScratch {
+    AnsEntryCode code[2][CHUNK];
     // A token's rANS renormalization: 0x10000 and the state's low 16 bits when it moves them out.
-    std::uint32_t renormalization[CHUNK];
+    std::uint32_t renormalization[2][CHUNK];
     std::uint64_t words[CHUNK_WORDS];
+    std::uint32_t ready;
+    std::uint32_t done;
+    std::uint32_t final_state;
 };
+
+// Shared memory's writes before, seen by the other warp once it sees `count`.
+__device__ void publish(std::uint32_t& counter, std::uint32_t count) {
+    __threadfence_block();
+    *static_cast<volatile std::uint32_t*>(&counter) = count;
+}
+
+// Waits for the other warp to publish `count`; sleeping between looks for a warp sharing a
+// scheduler with the chain, which then has it to itself.
+template <bool SLEEP>
+__device__ void await(std::uint32_t& counter, std::uint32_t count) {
+    while (*static_cast<volatile std::uint32_t*>(&counter) < count) {
+        if constexpr (SLEEP) {
+            __nanosleep(256);
+        }
+    }
+    __threadfence_block();
+}
 
 __device__ AnsEntryCode entry_code(const DeviceTokenCode& code, std::uint16_t entry,
                                    AnsEntryCode*) {
@@ -123,16 +150,23 @@ constexpr std::uint32_t DIFFERENCE_BIAS{ANS_TAB_SIZE};
 constexpr std::uint32_t WINDOW_SPLIT_SHIFT{2 * DIFFERENCE_BITS};
 constexpr std::uint32_t NO_SPLIT{RUN_WINDOW};
 constexpr std::uint32_t LISTED{63};
-static_assert(WINDOWS_PER_CLUSTER == 32 * WARPS_PER_BLOCK, "a thread maps a window");
+// The workers map the windows while the chain warps wait.
+constexpr std::uint32_t BUILDERS{32 * STREAMS_PER_BLOCK};
+static_assert(WINDOWS_PER_CLUSTER == BUILDERS, "a worker thread maps a window");
+
+// A barrier of the workers alone
+__device__ void sync_builders() {
+    asm volatile("bar.sync 1, %0;" ::"r"(BUILDERS) : "memory");
+}
 static_assert(2 * ANS_TAB_SIZE <= 1u << DIFFERENCE_BITS && LISTED < 1u << (32 - WINDOW_SPLIT_SHIFT) &&
                   NO_SPLIT < LISTED && LISTED_CAPACITY < 1u << WINDOW_SPLIT_SHIFT,
               "a window's word");
 
-// The block's threads map the clusters' windows, one each, and copy out the differences of
-// windows of more than two runs. False if there are more of those than LISTED_CAPACITY.
+// The workers map the clusters' windows, one each, and copy out the differences of windows of
+// more than two runs. False if there are more of those than LISTED_CAPACITY.
 __device__ bool build_windows(const DeviceTokenCode& code, std::uint32_t* windows,
                               std::uint16_t* listed) {
-    __shared__ std::uint32_t warp_totals[WARPS_PER_BLOCK];
+    __shared__ std::uint32_t warp_totals[STREAMS_PER_BLOCK];
     const std::uint32_t warp{threadIdx.x / 32};
     const std::uint32_t lane{threadIdx.x % 32};
     const std::uint32_t first{threadIdx.x * RUN_WINDOW};
@@ -159,14 +193,14 @@ __device__ bool build_windows(const DeviceTokenCode& code, std::uint32_t* window
         if (lane == 0) {
             warp_totals[warp] = warp_total;
         }
-        __syncthreads();
+        sync_builders();
         std::uint32_t at{used + in_warp};
         std::uint32_t total{0};
-        for (std::uint32_t w{0}; w < WARPS_PER_BLOCK; ++w) {
+        for (std::uint32_t w{0}; w < STREAMS_PER_BLOCK; ++w) {
             at += w < warp ? warp_totals[w] : 0;
             total += warp_totals[w];
         }
-        __syncthreads();
+        sync_builders();
         if (used + total > LISTED_CAPACITY) {
             return false;
         }
@@ -185,7 +219,6 @@ __device__ bool build_windows(const DeviceTokenCode& code, std::uint32_t* window
         }
         used += total;
     }
-    __syncthreads();
     return true;
 }
 
@@ -222,113 +255,186 @@ std::size_t window_bytes(std::uint32_t num_clusters) {
            std::size_t{LISTED_CAPACITY} * RUN_WINDOW * sizeof(std::uint16_t);
 }
 
-// One warp per stream, a chunk of tokens at a time from the stream's end. The
-// lanes read their tokens' codes and raw bits; for rANS, lane 0 alone then runs
-// the state through the chunk, as each step's table lookup waits on the last.
-// Each token's bits then follow from its code, raw bits and renormalization:
-// the lanes place them all at once behind the bits pending from later chunks,
-// and store the whole words from the top, as WordWriter would one at a time.
+// A chunk of a stream's tokens: their codes and raw bits, which `count` of them begin at `base`
+template <typename Code>
+struct Chunk {
+    Code codes[TOKENS_PER_LANE];
+    std::uint32_t raw_values[TOKENS_PER_LANE];
+    std::uint32_t count;
+    std::uint32_t base;
+    std::uint32_t raw_bits;
+};
+
+// The worker's lanes read the chunk of tokens ending at `end`, whose raw bits end at `raw_end`.
+template <typename Code>
+__device__ Chunk<Code> read_chunk(const DeviceTokenCode& code, const std::uint16_t* entries,
+                                  const std::uint64_t* raw, std::uint32_t end,
+                                  std::uint64_t raw_end, std::uint32_t lane) {
+    Chunk<Code> chunk;
+    chunk.count = min(end, CHUNK);
+    chunk.base = end - chunk.count;
+    std::uint32_t lane_raw_bits{0};
+#pragma unroll
+    for (std::uint32_t k{0}; k < TOKENS_PER_LANE; ++k) {
+        const std::uint32_t j{lane * TOKENS_PER_LANE + k};
+        chunk.codes[k] = j < chunk.count
+                             ? entry_code(code, entries[chunk.base + j], static_cast<Code*>(nullptr))
+                             : Code{};
+        lane_raw_bits += chunk.codes[k].raw_bits;
+    }
+    // The chunk's raw bits end where the next chunk's begin.
+    std::uint64_t position{raw_end + warp_exclusive_sum(lane_raw_bits, lane, chunk.raw_bits)};
+    position -= chunk.raw_bits;
+#pragma unroll
+    for (std::uint32_t k{0}; k < TOKENS_PER_LANE; ++k) {
+        chunk.raw_values[k] =
+            chunk.codes[k].raw_bits != 0 ? read_raw(raw, position, chunk.codes[k].raw_bits) : 0;
+        position += chunk.codes[k].raw_bits;
+    }
+    return chunk;
+}
+
+// Runs the rANS state back through a chunk's `count` codes, keeping each token's renormalization.
+// Lane 0 of a chain warp alone: each step's table lookup waits on the last.
+template <typename TableSlot>
+__device__ std::uint32_t run_chain(const AnsEntryCode* codes, std::uint32_t* renormalization,
+                                   std::uint32_t count, std::uint32_t state, TableSlot table_slot) {
+    AnsEntryCode next{codes[count - 1]};
+    for (std::uint32_t j{count}; j-- > 0;) {
+        const AnsEntryCode c{next};
+        if (j != 0) {
+            next = codes[j - 1];
+        }
+        // The state is renormalized if its top table bits reach the frequency: if above this,
+        // which for a frequency of ANS_TAB_SIZE it never is.
+        const std::uint32_t threshold{(std::uint32_t{c.freq} << (32 - ANS_LOG_TAB_SIZE)) - 1};
+        const bool renormalize{state > threshold};
+        renormalization[j] = renormalize ? 0x10000u | (state & 0xffffu) : 0u;
+        // Both quotients at once, as the comparison is made, rather than after it
+        const std::uint32_t low{state >> 16};
+        const auto quotient{[&](std::uint32_t x) {
+            return static_cast<std::uint32_t>((x * c.reciprocal) >> RECIPROCAL_PRECISION);
+        }};
+        const std::uint32_t v{select(renormalize, quotient(low), quotient(state))};
+        // Negated beforehand, rather than v after
+        const std::uint32_t minus_freq{0u - c.freq};
+        const std::uint32_t slot{select(renormalize, low, state) + c.slot + v * minus_freq};
+        state = (v << ANS_LOG_TAB_SIZE) + table_slot(slot);
+    }
+    return state;
+}
+
+// Each stream is coded a chunk of tokens at a time from its end. A worker warp reads its tokens'
+// codes and raw bits; for rANS, a chain warp's lane 0 then runs the state through the chunk, while
+// the worker reads the next. Each token's bits then follow from its code, raw bits and
+// renormalization: the worker's lanes place them all at once behind the bits pending from later
+// chunks, and store the whole words from the top, as WordWriter would one at a time.
 template <typename Code>
 __global__ void code_streams_kernel(DeviceTokenCode code, DeviceTokenStreams streams,
                                     const std::size_t* slot_end, std::uint64_t* slot_words,
                                     DeviceCodedStream* coded, bool use_windows) {
     // Raw storage: the entry codes' member initializers rule out a __shared__ array of them.
-    __shared__ alignas(WarpScratch) unsigned char storage[WARPS_PER_BLOCK * sizeof(WarpScratch)];
+    __shared__ alignas(StreamScratch) unsigned char storage[STREAMS_PER_BLOCK * sizeof(StreamScratch)];
+    __shared__ bool have_windows;
     // The windows, then the listed windows' differences, as window_bytes() sizes them
     extern __shared__ uint4 run_storage[];
-    auto* const scratch_by_warp{reinterpret_cast<WarpScratch*>(storage)};
+    constexpr bool ANS{std::is_same_v<Code, AnsEntryCode>};
     const std::uint32_t warp{threadIdx.x / 32};
     const std::uint32_t lane{threadIdx.x % 32};
-    const std::uint32_t i{blockIdx.x * WARPS_PER_BLOCK + warp};
-    constexpr bool ANS{std::is_same_v<Code, AnsEntryCode>};
+    const bool worker{warp < STREAMS_PER_BLOCK};
+    const std::uint32_t stream_in_block{warp % STREAMS_PER_BLOCK};
+    const std::uint32_t i{blockIdx.x * STREAMS_PER_BLOCK + stream_in_block};
+    StreamScratch& scratch{reinterpret_cast<StreamScratch*>(storage)[stream_in_block]};
     auto* const windows{reinterpret_cast<std::uint32_t*>(run_storage)};
-    auto* const listed{reinterpret_cast<std::uint16_t*>(windows + code.num_clusters * WINDOWS_PER_CLUSTER)};
-    bool have_windows{false};
+    auto* const listed{
+        reinterpret_cast<std::uint16_t*>(windows + code.num_clusters * WINDOWS_PER_CLUSTER)};
     if constexpr (ANS) {
+        if (worker) {
+            const bool built{use_windows && build_windows(code, windows, listed)};
+            if (threadIdx.x == 0) {
+                have_windows = built;
+            }
+            if (lane == 0) {
+                scratch.ready = 0;
+                scratch.done = 0;
+            }
+        }
         // Every thread of the block, before those without a stream leave
-        have_windows = use_windows && build_windows(code, windows, listed);
+        __syncthreads();
     }
     if (i >= streams.num_streams) {
         return;
     }
-    WarpScratch& scratch{scratch_by_warp[warp]};
     const std::uint32_t* offsets{streams.layout};
     const std::uint32_t* raw_offsets{offsets + streams.num_streams + 1};
     const std::uint32_t* raw_bit_counts{raw_offsets + streams.num_streams + 1};
+    const std::uint32_t num_tokens{offsets[i + 1] - offsets[i]};
+    const std::uint32_t num_chunks{(num_tokens + CHUNK - 1) / CHUNK};
+
+    if constexpr (ANS) {
+        if (!worker) {
+            if (lane != 0) {
+                return;
+            }
+            const auto run_all{[&](auto table_slot) {
+                std::uint32_t state{ANS_INITIAL_STATE};
+                std::uint32_t left{num_tokens};
+                for (std::uint32_t n{0}; n < num_chunks; ++n) {
+                    const std::uint32_t count{min(left, CHUNK)};
+                    await<false>(scratch.ready, n + 1);
+                    state = run_chain(scratch.code[n % 2], scratch.renormalization[n % 2], count,
+                                      state, table_slot);
+                    publish(scratch.done, n + 1);
+                    left -= count;
+                }
+                scratch.final_state = state;
+                publish(scratch.done, num_chunks + 1);
+            }};
+            // A copy of the chain for each way of looking up a slot, outside its loop
+            if (have_windows) {
+                run_all([&](std::uint32_t slot) { return window_slot(windows, listed, slot); });
+            } else {
+                run_all([&](std::uint32_t slot) {
+                    return static_cast<std::uint32_t>(__ldg(code.reverse_map + slot));
+                });
+            }
+            return;
+        }
+    }
+
     const std::uint16_t* const entries{streams.entries + offsets[i]};
     const std::uint64_t* const raw{streams.raw + raw_offsets[i]};
-    std::uint32_t left{offsets[i + 1] - offsets[i]};
     std::uint64_t raw_end{raw_bit_counts[i]};
     std::uint64_t* const end{slot_words + slot_end[i]};
     // The writer, the same in every lane
     WordWriter writer{end};
-    std::uint32_t state{ANS_INITIAL_STATE};
-    while (left != 0) {
-        const std::uint32_t count{min(left, CHUNK)};
-        const std::uint32_t base{left - count};
-        Code codes[TOKENS_PER_LANE];
-        std::uint32_t raw_values[TOKENS_PER_LANE];
-        std::uint32_t lane_raw_bits{0};
-#pragma unroll
-        for (std::uint32_t k{0}; k < TOKENS_PER_LANE; ++k) {
-            const std::uint32_t j{lane * TOKENS_PER_LANE + k};
-            codes[k] = j < count ? entry_code(code, entries[base + j], static_cast<Code*>(nullptr))
-                                 : Code{};
-            lane_raw_bits += codes[k].raw_bits;
-        }
-        // The chunk's raw bits end where the previous chunk's began.
-        std::uint32_t chunk_raw_bits;
-        std::uint64_t position{raw_end + warp_exclusive_sum(lane_raw_bits, lane, chunk_raw_bits)};
-        position -= chunk_raw_bits;
-#pragma unroll
-        for (std::uint32_t k{0}; k < TOKENS_PER_LANE; ++k) {
-            raw_values[k] = codes[k].raw_bits != 0 ? read_raw(raw, position, codes[k].raw_bits) : 0;
-            position += codes[k].raw_bits;
-        }
+    const auto hand_over{[&](const Chunk<Code>& chunk, std::uint32_t n) {
         if constexpr (ANS) {
 #pragma unroll
             for (std::uint32_t k{0}; k < TOKENS_PER_LANE; ++k) {
-                scratch.code[lane * TOKENS_PER_LANE + k] = codes[k];
+                scratch.code[n % 2][lane * TOKENS_PER_LANE + k] = chunk.codes[k];
             }
             __syncwarp();
-            // The chain, a copy for each way of looking up a slot, outside its loop
-            const auto run_chain{[&](auto table_slot) {
-                AnsEntryCode next{scratch.code[count - 1]};
-                for (std::uint32_t j{count}; j-- > 0;) {
-                    const AnsEntryCode c{next};
-                    if (j != 0) {
-                        next = scratch.code[j - 1];
-                    }
-                    // The state is renormalized if its top table bits reach the frequency: if
-                    // above this, which for a frequency of ANS_TAB_SIZE it never is.
-                    const std::uint32_t threshold{
-                        (std::uint32_t{c.freq} << (32 - ANS_LOG_TAB_SIZE)) - 1};
-                    const bool renormalize{state > threshold};
-                    scratch.renormalization[j] = renormalize ? 0x10000u | (state & 0xffffu) : 0u;
-                    // Both quotients at once, as the comparison is made, rather than after it
-                    const std::uint32_t low{state >> 16};
-                    const auto quotient{[&](std::uint32_t x) {
-                        return static_cast<std::uint32_t>((x * c.reciprocal) >> RECIPROCAL_PRECISION);
-                    }};
-                    const std::uint32_t v_state{quotient(state)};
-                    const std::uint32_t v_low{quotient(low)};
-                    const std::uint32_t v{select(renormalize, v_low, v_state)};
-                    // Negated beforehand, rather than v after
-                    const std::uint32_t minus_freq{0u - c.freq};
-                    const std::uint32_t slot{select(renormalize, low, state) + c.slot + v * minus_freq};
-                    state = (v << ANS_LOG_TAB_SIZE) + table_slot(slot);
-                }
-            }};
             if (lane == 0) {
-                if (have_windows) {
-                    run_chain([&](std::uint32_t slot) { return window_slot(windows, listed, slot); });
-                } else {
-                    run_chain([&](std::uint32_t slot) {
-                        return static_cast<std::uint32_t>(__ldg(code.reverse_map + slot));
-                    });
-                }
+                publish(scratch.ready, n + 1);
             }
-            __syncwarp();
+        }
+    }};
+    Chunk<Code> chunk{};
+    if (num_chunks != 0) {
+        chunk = read_chunk<Code>(code, entries, raw, num_tokens, raw_end, lane);
+        hand_over(chunk, 0);
+    }
+    for (std::uint32_t n{0}; n < num_chunks; ++n) {
+        const std::uint32_t count{chunk.count};
+        // The next chunk is read while the chain runs through this one.
+        Chunk<Code> next{};
+        if (chunk.base != 0) {
+            next = read_chunk<Code>(code, entries, raw, chunk.base, raw_end - chunk.raw_bits, lane);
+            hand_over(next, n + 1);
+        }
+        if constexpr (ANS) {
+            await<true>(scratch.done, n + 1);
         }
         // Token j's bits sit above those of the tokens before it, the chunk's
         // above the pending bits' place: `writer.acc` goes above them all.
@@ -339,13 +445,14 @@ __global__ void code_streams_kernel(DeviceTokenCode code, DeviceTokenStreams str
         for (std::uint32_t k{0}; k < TOKENS_PER_LANE; ++k) {
             if constexpr (ANS) {
                 const std::uint32_t j{lane * TOKENS_PER_LANE + k};
-                const std::uint32_t r{j < count ? scratch.renormalization[j] : 0u};
+                const std::uint32_t r{j < count ? scratch.renormalization[n % 2][j] : 0u};
                 const std::uint32_t shift{r != 0 ? 16u : 0u};
-                values[k] = (std::uint64_t{raw_values[k]} << shift) | (r & 0xffffu);
-                lengths[k] = codes[k].raw_bits + shift;
+                values[k] = (std::uint64_t{chunk.raw_values[k]} << shift) | (r & 0xffffu);
+                lengths[k] = chunk.codes[k].raw_bits + shift;
             } else {
-                values[k] = (std::uint64_t{raw_values[k]} << codes[k].depth) | codes[k].bits;
-                lengths[k] = codes[k].raw_bits + codes[k].depth;
+                values[k] =
+                    (std::uint64_t{chunk.raw_values[k]} << chunk.codes[k].depth) | chunk.codes[k].bits;
+                lengths[k] = chunk.codes[k].raw_bits + chunk.codes[k].depth;
             }
             lane_bits += lengths[k];
         }
@@ -380,14 +487,15 @@ __global__ void code_streams_kernel(DeviceTokenCode code, DeviceTokenStreams str
         writer.acc =
             writer.fill != 0 ? scratch.words[0] & ((std::uint64_t{1} << writer.fill) - 1) : 0;
         __syncwarp();
-        left = base;
-        raw_end -= chunk_raw_bits;
+        raw_end -= chunk.raw_bits;
+        chunk = next;
     }
     if (lane != 0) {
         return;
     }
     if constexpr (ANS) {
-        writer.prepend(state, 32);
+        await<true>(scratch.done, num_chunks + 1);
+        writer.prepend(scratch.final_state, 32);
     }
     // The leading partial word is the head; with none, the first whole word is.
     DeviceCodedStream result{writer.acc, writer.fill, static_cast<std::uint32_t>(end - writer.out)};
@@ -444,9 +552,9 @@ bool code_token_streams_device(const DeviceTokenCode& code, const DeviceTokenStr
                                DeviceCodedStream* coded, std::uint32_t* sizes, std::uint8_t* out,
                                cudaStream_t stream) {
     const std::uint32_t n{streams.num_streams};
-    const std::uint32_t blocks{(n + WARPS_PER_BLOCK - 1) / WARPS_PER_BLOCK};
+    const std::uint32_t blocks{(n + STREAMS_PER_BLOCK - 1) / STREAMS_PER_BLOCK};
     if (code.use_prefix_code) {
-        code_streams_kernel<PrefixEntryCode><<<blocks, 32 * WARPS_PER_BLOCK, 0, stream>>>(
+        code_streams_kernel<PrefixEntryCode><<<blocks, 32 * STREAMS_PER_BLOCK, 0, stream>>>(
             code, streams, slot_end, slot_words, coded, false);
     } else {
         const bool use_windows{code.num_clusters <= RUN_MAX_CLUSTERS};
@@ -456,7 +564,7 @@ bool code_token_streams_device(const DeviceTokenCode& code, const DeviceTokenStr
                                  static_cast<int>(window_bytes(RUN_MAX_CLUSTERS))) != cudaSuccess) {
             return false;
         }
-        code_streams_kernel<AnsEntryCode><<<blocks, 32 * WARPS_PER_BLOCK, dynamic, stream>>>(
+        code_streams_kernel<AnsEntryCode><<<blocks, 2 * 32 * STREAMS_PER_BLOCK, dynamic, stream>>>(
             code, streams, slot_end, slot_words, coded, use_windows);
     }
     size_streams_kernel<<<1, 1, 0, stream>>>(coded, n, sizes);
