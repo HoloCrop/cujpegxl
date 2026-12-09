@@ -1737,27 +1737,37 @@ __device__ void refill_empty_clusters(const std::uint32_t* context_histograms,
                   static_cast<unsigned long long>(ac_refill_key(excess, context)));
     }
     grid_barrier(s.arrivals, barriers);
+    // One warp, lane j ranking the nominees of clusters j and j + 32.
     if (threadIdx.x < 32) {
-        const std::uint32_t j{threadIdx.x};
-        const std::uint64_t key{load_coherent(&s.refill_keys[j])};
-        const unsigned int empty{__ballot_sync(~0u, sh.total_log2[j] < 0)};
+        const std::uint32_t lane{threadIdx.x};
+        const std::uint64_t keys[2]{load_coherent(&s.refill_keys[lane]),
+                                    load_coherent(&s.refill_keys[lane + 32])};
+        const std::uint64_t empty{
+            static_cast<std::uint64_t>(__ballot_sync(~0u, sh.total_log2[lane] < 0)) |
+            (static_cast<std::uint64_t>(__ballot_sync(~0u, sh.total_log2[lane + 32] < 0)) << 32)};
         const std::uint32_t num_nominees{
-            static_cast<std::uint32_t>(__popc(__ballot_sync(~0u, key != 0)))};
-        std::uint32_t rank{0};
-        for (unsigned int k{0}; k < 32; ++k) {
-            rank += __shfl_sync(~0u, key, k) > key ? 1 : 0;
-        }
-        const std::uint32_t num_moves{min(num_nominees, static_cast<std::uint32_t>(__popc(empty)))};
-        if (key != 0 && rank < num_moves) {
-            unsigned int slots{empty};
-            for (std::uint32_t r{0}; r < rank; ++r) {
-                slots &= slots - 1;
+            static_cast<std::uint32_t>(__popc(__ballot_sync(~0u, keys[0] != 0)) +
+                                       __popc(__ballot_sync(~0u, keys[1] != 0)))};
+        const std::uint32_t num_moves{
+            min(num_nominees, static_cast<std::uint32_t>(__popcll(static_cast<long long>(empty))))};
+        for (std::uint32_t half{0}; half < 2; ++half) {
+            const std::uint64_t key{keys[half]};
+            std::uint32_t rank{0};
+            for (unsigned int k{0}; k < 32; ++k) {
+                rank += __shfl_sync(~0u, keys[0], k) > key ? 1 : 0;
+                rank += __shfl_sync(~0u, keys[1], k) > key ? 1 : 0;
             }
-            sh.move_context[rank] = ac_refill_key_context(key);
-            sh.move_from[rank] = j;
-            sh.move_to[rank] = static_cast<std::uint32_t>(__ffs(static_cast<int>(slots)) - 1);
+            if (key != 0 && rank < num_moves) {
+                std::uint64_t slots{empty};
+                for (std::uint32_t r{0}; r < rank; ++r) {
+                    slots &= slots - 1;
+                }
+                sh.move_context[rank] = ac_refill_key_context(key);
+                sh.move_from[rank] = lane + 32 * half;
+                sh.move_to[rank] = static_cast<std::uint32_t>(ac_lowest_bit(slots));
+            }
         }
-        if (j == 0) {
+        if (lane == 0) {
             sh.num_moves = num_moves;
         }
     }
