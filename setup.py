@@ -5,7 +5,7 @@ from setuptools import setup
 from torch.utils.cpp_extension import BuildExtension, CUDAExtension
 
 root = Path(__file__).parent.resolve()
-kernels = ['device_support', 'entropy', 'frame_encoder', 'frontend_fused', 'frontend_quantize', 'prefix_build']
+kernels = ['device_support', 'entropy', 'frame_encoder', 'frontend_fused', 'frontend_quantize', 'prefix_build', 'token_coding']
 bitstream = ['ans', 'codestream', 'container', 'context_map', 'frame_assembly', 'histogram_writer', 'prefix_code', 'token_stream']
 sources = [
     'torch_cujpegxl/encoder.cpp', 'torch_cujpegxl/decoder.cpp', 'torch_cujpegxl/decode.cu',

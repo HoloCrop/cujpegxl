@@ -18,6 +18,7 @@
 #include <numeric>
 #include <optional>
 #include <thread>
+#include <tuple>
 
 #include <cuda_runtime.h>
 
@@ -33,7 +34,9 @@
 #include "quant_calibration.h"
 #include "src/bitstream/container.h"
 #include "src/bitstream/frame_assembly.h"
+#include "src/bitstream/ans.h"
 #include "src/bitstream/token_stream.h"
+#include "token_coding.h"
 #include "vardct_layout.h"
 
 namespace cujpegxl {
@@ -330,6 +333,7 @@ struct Slot {
     cudaEvent_t layout_copied{nullptr};
     cudaEvent_t dc_sizes_copied{nullptr};
     cudaEvent_t ac_complete{nullptr};
+    cudaEvent_t ac_coded{nullptr};
     std::array<cudaEvent_t, 2> stream_idle{};
 
     DeviceArena arena;
@@ -338,10 +342,11 @@ struct Slot {
     PinnedBuffer<AcClustering> clustering;
     PinnedBuffer<CoeffOrders> coeff_orders;
     PinnedBuffer<unsigned> ac_lengths;
-    PinnedBuffer<uint16_t> entries;
-    PinnedBuffer<uint64_t> raw;
     DeviceArena raw_gpu;
-    bool copied{};
+    // The AC streams' code tables, word slots and coded bytes, and their sizes on the host
+    DeviceArena coding;
+    PinnedBuffer<std::uint8_t> coding_tables;
+    PinnedBuffer<std::uint32_t> ac_sizes;
     PinnedBuffer<std::uint32_t> dc_sizes;
     std::optional<Nv12Textures> textures;
 
@@ -369,19 +374,23 @@ bool Slot::init() {
         return cudaEventCreateWithFlags(&e, cudaEventDisableTiming | cudaEventBlockingSync) ==
                cudaSuccess;
     };
-    // The main stream gets the greatest priority, so that the block scheduler
-    // dispatches the AC path's short kernels ahead of pending blocks of the DC
-    // path's large grids. Non-blocking, so that the slots' streams do not
-    // synchronize with each other through the legacy default stream.
+    // The main stream gets a priority above the DC stream's, so that the block
+    // scheduler dispatches the AC path's short kernels ahead of pending blocks
+    // of the DC path's large grids, and no higher: the caller's own work, such as
+    // image processing that must keep up with cameras, can come before both.
+    // Non-blocking, so that the slots' streams do not synchronize with each
+    // other through the legacy default stream.
     int least_priority{0};
     int greatest_priority{0};
     ready = cudaDeviceGetStreamPriorityRange(&least_priority, &greatest_priority) == cudaSuccess &&
-            cudaStreamCreateWithPriority(&stream, cudaStreamNonBlocking, greatest_priority) ==
+            cudaStreamCreateWithPriority(&stream, cudaStreamNonBlocking,
+                                         std::max(greatest_priority, least_priority - 1)) ==
                 cudaSuccess &&
             cudaStreamCreateWithPriority(&dc_stream, cudaStreamNonBlocking, least_priority) ==
                 cudaSuccess &&
             create_event(input_ready) && create_event(forked) && create_host_event(layout_copied) &&
-            create_host_event(dc_sizes_copied) && create_host_event(ac_complete);
+            create_host_event(dc_sizes_copied) && create_host_event(ac_complete) &&
+            create_host_event(ac_coded);
     for (cudaEvent_t& e : stream_idle) {
         ready = ready && create_host_event(e);
     }
@@ -406,7 +415,7 @@ void Slot::release() {
             e = nullptr;
         }
     };
-    for (cudaEvent_t* e : {&input_ready, &forked, &layout_copied, &dc_sizes_copied, &ac_complete}) {
+    for (cudaEvent_t* e : {&input_ready, &forked, &layout_copied, &dc_sizes_copied, &ac_complete, &ac_coded}) {
         destroy_event(*e);
     }
     for (cudaEvent_t& e : stream_idle) {
@@ -449,8 +458,8 @@ std::size_t max_encoded_size(std::size_t width, std::size_t height) {
 struct FrameCodeWriter {
     explicit FrameCodeWriter(size_t count) : workers(count) {}
     WorkerPool workers;
-    std::vector<uint64_t> coded_words;
     bitstream::TokenCode code;
+    std::vector<std::size_t> slot_end;
     std::vector<uint8_t> dc_global;
     bitstream::QuantParams dc_params{};
     std::vector<uint8_t> ac_global;
@@ -463,9 +472,9 @@ struct FrameEncoder::State {
         : device{device_ordinal},
           arch{arch},
           depth{pipeline_depth},
-          slots{std::make_unique<Slot[]>(pipeline_depth)},
-          transfer{[this] { prefetch(); }} {
-        const size_t teams=std::min({size_t{2},pipeline_depth,std::max(size_t{1},worker_threads)});
+          slots{std::make_unique<Slot[]>(pipeline_depth)} {
+        // A team per frame in flight: each waits on its frame's coding on the device, so frames code together.
+        const size_t teams=std::min(pipeline_depth,std::max(size_t{1},worker_threads));
         for(size_t i=0;i<teams;i++){
             const size_t count=worker_threads/teams+(i<worker_threads%teams);
             drivers.emplace_back([this,count]{ drive(count); });
@@ -479,7 +488,6 @@ struct FrameEncoder::State {
             stop = true;
         }
         submitted_cv.notify_all();
-        transfer.join();
         for (auto& thread : drivers) thread.join();
     }
     bool enqueue_frame(Slot& slot, const std::uint8_t* luma, std::size_t luma_pitch,
@@ -500,11 +508,7 @@ struct FrameEncoder::State {
     std::uint64_t claimed{0};
     std::uint64_t received{0};
     bool stop{false};
-    uint64_t transferred{};
-    std::thread transfer;
     std::vector<std::thread> drivers;
-    void prefetch();
-    bool copy(Slot& slot);
 };
 
 bool FrameEncoder::State::enqueue_frame(Slot& slot, const std::uint8_t* luma,
@@ -643,45 +647,20 @@ bool FrameEncoder::State::enqueue_frame(Slot& slot, const std::uint8_t* luma,
     return true;
 }
 
-bool FrameEncoder::State::copy(Slot& slot) {
-    if(cudaEventSynchronize(slot.layout_copied)!=cudaSuccess)return false;
-    auto st=slot.stream;
-    auto num_ac=bitstream::ac_group_count(slot.width,slot.height);
-    auto off=slot.ac_lengths.data();auto ro=off+num_ac+1;
-    if(!slot.entries.reserve(off[num_ac]) || !slot.raw.reserve(ro[num_ac]+1) ||
-       cudaMemcpyAsync(slot.entries.data(),slot.device.body,off[num_ac]*2,cudaMemcpyDeviceToHost,st)!=cudaSuccess ||
-       cudaMemcpyAsync(slot.raw.data(),slot.raw_gpu.data(),ro[num_ac]*8,cudaMemcpyDeviceToHost,st)!=cudaSuccess ||
-       cudaStreamSynchronize(st)!=cudaSuccess)return false;
-    return true;
-}
-void FrameEncoder::State::prefetch() {
-    cudaSetDevice(device);
-    std::unique_lock<std::mutex> lock{mutex};
-    for (;;) {
-        submitted_cv.wait(lock,[this]{return stop || transferred!=submitted;});
-        if(transferred==submitted)return;
-        Slot& slot=slots[transferred%depth];
-        lock.unlock();
-        slot.copied=copy(slot);
-        lock.lock();
-        ++transferred;
-        submitted_cv.notify_all();
-    }
-}
 void FrameEncoder::State::drive(size_t count) {
     FrameCodeWriter writer(count);
     // A failure shows in the frames' CUDA calls.
     cudaSetDevice(device);
     std::unique_lock<std::mutex> lock{mutex};
     for (;;) {
-        submitted_cv.wait(lock, [this] { return claimed != transferred || (stop && claimed == submitted); });
+        submitted_cv.wait(lock, [this] { return claimed != submitted || stop; });
         if (claimed == submitted) {
             return;
         }
         const std::uint64_t frame{claimed++};
         lock.unlock();
         Slot& slot{slots[frame % depth]};
-        const EncodeResult result{slot.copied ? writer.write(slot) : ENCODE_FAILED};
+        const EncodeResult result{writer.write(slot)};
         lock.lock();
         slot.result = result;
         slot.finished = frame;
@@ -712,7 +691,8 @@ EncodeResult FrameCodeWriter::write(Slot& slot) {
     }
 
     using namespace bitstream;
-    auto st=slot.stream;auto off=slot.ac_lengths.data();auto ro=off+num_ac+1;auto rb=ro+num_ac+1;
+    // The layout: num_ac + 1 token offsets, num_ac + 1 raw word offsets, num_ac raw bit counts
+    auto st=slot.stream;auto off=slot.ac_lengths.data();auto rb=off+2*(num_ac+1);
     auto& model=*slot.clustering.data();
     AcGlobalBuilder builder(model,*slot.coeff_orders.data(),num_ac,code);
     workers.run([&](size_t t){
@@ -721,19 +701,61 @@ EncodeResult FrameCodeWriter::write(Slot& slot) {
        for(size_t c=t;c<model.num_clusters;c+=workers.size())builder.build_cluster(c);
     });
     ac_global=builder.finish();
-    std::vector<TokenStream> streams(num_ac);std::vector<CodedStream> coded(num_ac);
-    std::vector<size_t> order(num_ac),ends(num_ac);size_t used=0;
-    for(size_t i=0;i<num_ac;++i){
-        streams[i]={slot.entries.data()+off[i],off[i+1]-off[i],slot.raw.data()+ro[i],rb[i]};
-        used+=coded_stream_capacity_words(streams[i]);ends[i]=used;order[i]=i;
+    // The streams are coded on the device, each into a word slot that holds its worst case, and placed one after
+    // another there: only the coded bytes come back.
+    slot_end.resize(num_ac);
+    std::size_t used{0};
+    for (std::size_t i{0}; i < num_ac; ++i) {
+        used += coded_stream_capacity_words(TokenStream{nullptr, off[i + 1] - off[i], nullptr, rb[i]});
+        slot_end[i] = used;
     }
-    coded_words.resize(used);auto& words=coded_words;
-    std::sort(order.begin(),order.end(),[&](size_t a,size_t b){return streams[a].num_tokens>streams[b].num_tokens;});
-    StreamQueue q;
-    q.streams=streams.data();q.num_streams=num_ac;q.order=order.data();q.slot_words=words.data();q.slot_end=ends.data();q.coded=coded.data();q.ready=num_ac;
-    workers.run([&](size_t){code_token_streams(code,q);});
-    std::vector<unsigned> lengths(num_ac);std::vector<size_t> positions(num_ac);
-    size_t ac_total=0;for(size_t i=0;i<num_ac;++i){positions[i]=ac_total;lengths[i]=coded[i].size_bytes();ac_total+=lengths[i];}
+    // The code tables and slot ends lead the arena, staged in pinned memory laid out alike so that one copy
+    // uploads them; the arena is sized once for any frame of this size, as growing it would stall the device.
+    const auto carve = [&](ArenaCarver& carver, std::size_t num_entries, std::size_t reverse_map_size,
+                           std::size_t num_words) {
+        return std::tuple{carver.take<AnsEntryCode>(code.use_prefix_code ? 0 : num_entries),
+                          carver.take<std::uint16_t>(reverse_map_size),
+                          carver.take<PrefixEntryCode>(code.use_prefix_code ? num_entries : 0),
+                          carver.take<std::size_t>(num_ac), carver.take<std::uint64_t>(num_words),
+                          carver.take<DeviceCodedStream>(num_ac), carver.take<std::uint32_t>(num_ac),
+                          carver.take<std::uint8_t>(8 * num_words)};
+    };
+    ArenaCarver worst{0};
+    const std::size_t worst_words{(32 * num_ac + 16 * ac_max_tokens(width, height) +
+                                   64 * ac_max_raw_words(width, height)) / 64 + 3 * num_ac};
+    const std::size_t worst_tables{reinterpret_cast<std::uintptr_t>(
+        std::get<4>(carve(worst, std::size_t{1} << 16, AC_MAX_CLUSTERS * ANS_TAB_SIZE, worst_words)))};
+    const std::size_t num_entries{code.use_prefix_code ? code.prefix.size() : code.ans.size()};
+    ArenaCarver tables{0};
+    const std::size_t table_bytes{
+        reinterpret_cast<std::uintptr_t>(std::get<4>(carve(tables, num_entries, code.reverse_map.size(), 0)))};
+    if (!slot.coding.reserve(worst.size()) || !slot.coding_tables.reserve(worst_tables) ||
+        !slot.ac_sizes.reserve(num_ac)) {
+        return ENCODE_FAILED;
+    }
+    ArenaCarver staging{reinterpret_cast<std::uintptr_t>(slot.coding_tables.data())};
+    const auto host{carve(staging, num_entries, code.reverse_map.size(), 0)};
+    std::copy(code.ans.begin(), code.ans.end(), std::get<0>(host));
+    std::copy(code.reverse_map.begin(), code.reverse_map.end(), std::get<1>(host));
+    std::copy(code.prefix.begin(), code.prefix.end(), std::get<2>(host));
+    std::copy(slot_end.begin(), slot_end.end(), std::get<3>(host));
+    ArenaCarver carver{reinterpret_cast<std::uintptr_t>(slot.coding.data())};
+    const auto [ans, reverse_map, prefix, ends, words, coded, sizes, ac_bytes] =
+        carve(carver, num_entries, code.reverse_map.size(), used);
+    const DeviceTokenCode device_code{code.use_prefix_code, ans, reverse_map, prefix};
+    const DeviceTokenStreams device_streams{reinterpret_cast<const std::uint16_t*>(slot.device.body),
+                                            reinterpret_cast<const std::uint64_t*>(slot.raw_gpu.data()),
+                                            slot.device.layout, static_cast<std::uint32_t>(num_ac)};
+    if (cudaMemcpyAsync(slot.coding.data(), slot.coding_tables.data(), table_bytes, cudaMemcpyHostToDevice, st) !=
+            cudaSuccess ||
+        !code_token_streams_device(device_code, device_streams, ends, words, coded, sizes, ac_bytes, st) ||
+        cudaMemcpyAsync(slot.ac_sizes.data(), sizes, num_ac * sizeof(std::uint32_t), cudaMemcpyDeviceToHost, st) !=
+            cudaSuccess ||
+        cudaEventRecord(slot.ac_coded, st) != cudaSuccess || cudaEventSynchronize(slot.ac_coded) != cudaSuccess) {
+        return ENCODE_FAILED;
+    }
+    const std::uint32_t* lengths{slot.ac_sizes.data()};
+    const size_t ac_total{std::accumulate(lengths, lengths + num_ac, size_t{0})};
     if(cudaEventSynchronize(slot.dc_sizes_copied)!=cudaSuccess)return ENCODE_FAILED;
     entropy.cpu_us=us_since(entropy_cpu_start);auto assembly_start=Clock::now();
     const size_t dc_total =
@@ -744,7 +766,7 @@ EncodeResult FrameCodeWriter::write(Slot& slot) {
     section_sizes.push_back(dc_global.size());
     section_sizes.insert(section_sizes.end(), slot.dc_sizes.data(), slot.dc_sizes.data() + num_dc);
     section_sizes.push_back(ac_global.size());
-    section_sizes.insert(section_sizes.end(), lengths.data(), lengths.data() + num_ac);
+    section_sizes.insert(section_sizes.end(), lengths, lengths + num_ac);
     auto head = bitstream::build_codestream_head(width, height, section_sizes);
     size_t total = head.size() + dc_global.size() + dc_total + ac_global.size() + ac_total;
     auto framing = bitstream::container_framing(total);
@@ -756,7 +778,7 @@ EncodeResult FrameCodeWriter::write(Slot& slot) {
     p = std::copy(dc_global.begin(), dc_global.end(), p);
     if (cudaMemcpyAsync(p,slot.device.dc_body,dc_total,cudaMemcpyDeviceToHost,st)!=cudaSuccess)return ENCODE_FAILED;
     p=std::copy(ac_global.begin(),ac_global.end(),p+dc_total);
-    workers.run([&](size_t t){for(size_t i=t;i<num_ac;i+=workers.size())place_coded_stream(coded[i],p+positions[i]);});
+    if(cudaMemcpyAsync(p,ac_bytes,ac_total,cudaMemcpyDeviceToHost,st)!=cudaSuccess)return ENCODE_FAILED;
     if(cudaStreamSynchronize(st)!=cudaSuccess)return ENCODE_FAILED;
     if (slot.stats != nullptr) {
         assembly.cpu_us = us_since(assembly_start);

@@ -1486,6 +1486,7 @@ static_assert(AC_MAX_CLUSTERS == 64);
 // kernel, every thread block resident, whose Lloyd iterations are separated by
 // grid barriers, cheaper than a launch per iteration.
 constexpr unsigned int CLUSTER_THREADS = 512;
+constexpr std::size_t CLUSTER_MAX_BLOCKS = 16;
 constexpr std::size_t CLUSTER_HISTOGRAM_WORDS{AC_MAX_CLUSTERS * AC_CONTEXT_ALPHABET};
 
 struct ClusterScratch {
@@ -2097,6 +2098,9 @@ bool ac_cluster_contexts(const std::uint32_t* context_histograms, std::uint8_t* 
     if (!one_wave_blocks(&cluster_contexts_kernel, CLUSTER_THREADS, 0, wave)) {
         return false;
     }
+    // Its blocks wait at grid barriers for all the others to start, and other frames' entropy coding holds
+    // SMs for milliseconds: a block for every SM would wait for them, a few find room at once.
+    wave = std::min(wave, CLUSTER_MAX_BLOCKS);
     ClusterScratch s{carve_cluster_scratch(scratch)};
     if (cudaMemsetAsync(s.refill_keys, 0, CLUSTER_ZEROED_BYTES, stream) != cudaSuccess) {
         return false;

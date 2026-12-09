@@ -99,6 +99,7 @@ cc_library(
     copts = RUNTIME_COPTS,
     deps = [
         ":bitstream",
+        "//src:trained_block_contexts",
         "//src:ac_clustering",
         "//src:ac_context",
         "//src:coeff_order",

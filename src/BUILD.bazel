@@ -233,6 +233,7 @@ cuda_library(
     hdrs = ["frontend_quantize.h"],
     copts = RUNTIME_COPTS,
     deps = [
+        ":trained_block_contexts",
         ":cfl",
         ":coeff_order",
         ":exact_div",
@@ -407,6 +408,36 @@ cc_test(
     ],
 )
 
+cc_library(
+    name = "trained_block_contexts",
+    hdrs = ["trained_block_contexts.h"],
+    visibility = ["//src/bitstream:__pkg__"],
+)
+
+cuda_library(
+    name = "token_coding",
+    srcs = ["token_coding.cu"],
+    hdrs = ["token_coding.h"],
+    copts = RUNTIME_COPTS,
+    deps = ["//src/bitstream"],
+)
+
+cc_test(
+    name = "token_coding_gpu_test",
+    srcs = ["token_coding_gpu_test.cc"],
+    tags = ["gpu"],
+    deps = [
+        ":ac_clustering",
+        ":ac_context",
+        ":coeff_order",
+        ":token_coding",
+        "//src/bitstream",
+        "//src/bitstream:frame_assembly",
+        "//src/bitstream:token_stream_reference",
+        "@googletest//:gtest_main",
+    ],
+)
+
 cuda_library(
     name = "prefix_build",
     srcs = ["prefix_build.cu"],
@@ -460,6 +491,7 @@ cuda_library(
         ":gpu_arch",
         ":prefix_build",
         ":quant_consts",
+        ":token_coding",
         ":vardct_layout",
         ":worker_pool",
         "//src/bitstream",
