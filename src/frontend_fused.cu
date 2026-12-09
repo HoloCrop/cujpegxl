@@ -12,8 +12,6 @@
 #include "adaptive_quant_impl.cuh"
 #include "dct_impl.cuh"
 #include "dct_mma_impl.cuh"
-#include "dequant_weight_pairs.h"
-#include "exact_div.cuh"
 #include "gaborish.h"
 #include "gpu_arch.h"
 #include "quant_calibration.h"
@@ -53,15 +51,12 @@ constexpr std::size_t LOAD_AQ_LOCAL_PEAK =
 // Y, which they overlap, with vector v at v * (N + 1): the lanes of a warp
 // reading consecutive vectors hit distinct banks. The selection words follow:
 // the 8x8 and 16x16 costs, the 32x32 partial distortions and rates, and the
-// region layout. Then the rate terms of the quantized magnitudes below
-// RATE_TERMS (see accumulate_coeff_cost).
+// region layout.
 constexpr int SELECT_ROWS16_OFFSET = 32 * (32 + 1);
 constexpr int SELECT_ROWS8_OFFSET = SELECT_ROWS16_OFFSET + 64 * (16 + 1);
 constexpr int SELECT_WORDS_OFFSET = SELECT_ROWS8_OFFSET + 128 * (8 + 1);
 constexpr std::size_t SELECT_WORDS = 16 + 4 + 2 * 2 + 1;
-constexpr int RATE_TERMS = 128;
-constexpr std::size_t RATE_TERMS_OFFSET = SELECT_WORDS_OFFSET + SELECT_WORDS;
-constexpr std::size_t REGION_LOCAL_PEAK = RATE_TERMS_OFFSET + RATE_TERMS;
+constexpr std::size_t REGION_LOCAL_PEAK = SELECT_WORDS_OFFSET + SELECT_WORDS;
 // The X/B horizontal-pass rows and coefficients, padded by region_row_index.
 constexpr int REGION_ROWS_FLOATS = TILE_SAMPLES + TILE_SAMPLES / 32;
 constexpr std::size_t RESIDENT_X_B_OFFSET = std::max(LOAD_AQ_LOCAL_PEAK, REGION_LOCAL_PEAK);
@@ -180,65 +175,6 @@ __device__ void erode_cells(const float* __restrict__ pre, float* __restrict__ e
     if (part == 0) {
         eroded[cell] = km0 * m0 + km1 * m1 + km2 * m2 + km3 * m3;
     }
-}
-
-// rate_terms[i] = 1 + log2f(1 + i) for 0 < i < RATE_TERMS, and 0 for i = 0.
-__device__ inline void init_rate_terms(float* __restrict__ rate_terms, int tid) {
-    if (tid < RATE_TERMS) {
-        rate_terms[tid] = tid == 0 ? 0.0f : 1.0f + log2f(1.0f + static_cast<float>(tid));
-    }
-}
-
-struct LumaCostWeight {
-    DequantWeightPair weight;
-    float threshold;
-};
-
-template <int N>
-struct LumaCostWeights {
-    LumaCostWeight values[N * N];
-};
-
-template <int N>
-constexpr LumaCostWeights<N> luma_cost_weights(const DequantWeightPairs<N * N>& weights) {
-    LumaCostWeights<N> result{};
-    for (int i = 0; i < N * N; ++i)
-        result.values[i] = {weights.w[1][i], ac_deadzone(N, 1).threshold(i)};
-    return result;
-}
-
-__device__ LumaCostWeights<8> costs8{luma_cost_weights<8>(DCT8_DEQUANT_PAIRS)};
-__device__ LumaCostWeights<16> costs16{luma_cost_weights<16>(DCT16_DEQUANT_PAIRS)};
-__device__ LumaCostWeights<32> costs32{luma_cost_weights<32>(DCT32_DEQUANT_PAIRS)};
-
-// Rate-distortion contribution of one Y candidate coefficient quantized with the
-// nearest DCT8 weight; the LLF corner is excluded.
-__device__ inline void accumulate_coeff_cost(float coeff, int fx, int fy, int n, float qgsf,
-                                             float inv_qgsf, const float* __restrict__ rate_terms,
-                                             float& dist, float& rate) {
-    const int m{n / 8};
-    if (fx < m && fy < m) {
-        return;
-    }
-    const int index = fx * n + fy;
-    const auto entry = n == 8    ? costs8.values[index]
-                       : n == 16 ? costs16.values[index]
-                                 : costs32.values[index];
-    const DequantWeightPair w = entry.weight;
-    const float steps = div_rn(coeff * qgsf, w.weight, w.inv_weight);
-    const float q = fabsf(steps) < entry.threshold ? 0.0f : rintf(steps);
-    const float err{div_rn(q * w.weight, qgsf, inv_qgsf) - coeff};
-    dist += err * err;
-    const float mag{fabsf(q)};
-    if (mag < static_cast<float>(RATE_TERMS)) {
-        rate += rate_terms[static_cast<int>(mag)];
-    } else {
-        rate += 1.0f + log2f(1.0f + mag);
-    }
-}
-
-__device__ inline float candidate_cost(int n, float dist, float rate, float lambda) {
-    return static_cast<float>(n * n) * dist + lambda * rate;
 }
 
 constexpr std::uint32_t WHOLE32_LAYOUT{0x20202020u};
