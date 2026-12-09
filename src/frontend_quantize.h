@@ -15,39 +15,24 @@
 
 namespace cujpegxl {
 
-// Chroma-from-luma estimation + residual + quantize + DC-via-LLF, one pass per
-// 64x64 color tile: estimates one signed-int8 Y-to-X and Y-to-B factor per tile
-// and quantizes the FP16 covered-block coefficients into int16 AC
-// (covered-block layout) and int32 DC (per 8x8 block, LLF-derived), applying the
-// tile's chroma-from-luma to the AC and the base correlation to the DC, using
-// the baked per-size dequant matrices.
-//
-// CfL: each first-block's AC coefficients (the block's covered-block slots,
-// excluding its low-frequency corner) contribute to the regression of its
-// top-left color tile; `ytox_map`/`ytob_map` (ceil(width/64) * ceil(height/64)
-// int8) receive the maps.
-//
-// Per first-block of side N: Y AC quantized (roundtrip drives the residuals); X
-// AC residual = X - ytox_ratio(map)*Yroundtrip; B AC residual = B -
-// ytob_ratio(map)*Yroundtrip; the LLF corner of each channel feeds dc_from_llf
-// (evaluated in FP32), quantized with the DC quantizer (X/Y direct, B minus
-// base*Y_dc_roundtrip). AC coefficients round to the nearest integer outside the
-// dead zone of `ac_deadzone` and to 0 inside it. The
+// Quantizes the FP16 DCT8 coefficients of a YCbCr 4:2:2 frame, one 64x64 pixel
+// tile per CUDA block, into int16 AC (three planes of 64 coefficients per 8x8
+// block) and int32 DC (three planes, one per 8x8 block). Every block is coded as
+// a DCT8; `acs` is not read. Chroma AC is coded for the even block columns only
+// and is not written for the odd ones. The chroma is quantized directly, so
+// `ytox_map`/`ytob_map` (ceil(width/64) * ceil(height/64) int8) are cleared to
+// zero. Each DC is the block's DC coefficient under the DC quantizer, rounded
+// half to even; the AC rounds at fitted thresholds, not to nearest. The
 // per-block quantizer strength is quant_field[block] * global_scale. `coeffs`
-// (three channel-major FP16 covered-block planes, see encode_frontend), `acs`
-// (the per-8x8 transform signal), `quant_field` and `calibration` are device
-// inputs; `ac`
-// (three int16 covered-block planes) and `dc` (three int32 planes, one per 8x8
-// block) the outputs.
+// (three channel-major FP16 planes, see encode_frontend), `quant_field` and
+// `calibration` are device inputs.
 //
 // Also produces the AC non-zero counts consumed by the AC entropy coder, as
 // three int32 planes of one entry per 8x8 block in the channel order of `ac`:
-// `nz_exact` holds each first-block's number of non-zero quantized AC
-// coefficients (covered positions are zero), and `nz_grid` that count
-// normalized per covered 8x8 block, (nz + covered - 1) >> log2(covered), at
-// every position the transform covers (the neighbor-prediction input).
-// `order_stats` (device) receives the counts the coefficient orders are
-// computed from.
+// `nz_exact` holds each block's number of non-zero quantized AC coefficients
+// in its low 16 bits and the block's entropy context above them, and `nz_grid`
+// the count alone (the neighbor-prediction input). `order_stats` (device)
+// receives the counts the coefficient orders are computed from.
 // Deterministic. Enqueues on `stream` without waiting; returns false on a CUDA
 // error.
 bool quantize_residual(const __half* coeffs, const std::int8_t* acs,

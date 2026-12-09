@@ -248,11 +248,11 @@ cc_test(
     srcs = ["frontend_quantize_gpu_test.cc"],
     tags = ["gpu"],
     deps = [
-        ":cfl",
         ":coeff_order",
         ":coeff_order_reference",
         ":frontend_quantize",
         ":quant_consts",
+        ":round_to_int",
         ":vardct_layout",
         "@googletest//:gtest_main",
     ],
