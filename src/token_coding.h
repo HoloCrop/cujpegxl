@@ -13,12 +13,14 @@
 namespace cujpegxl {
 
 // A TokenCode's tables on the device: `ans` and `reverse_map` for rANS, `prefix`
-// for prefix codes, as signalled by `use_prefix_code`.
+// for prefix codes, as signalled by `use_prefix_code`. `reverse_map` holds
+// `num_clusters` maps of ANS_TAB_SIZE slots.
 struct DeviceTokenCode {
     bool use_prefix_code{false};
     const bitstream::AnsEntryCode* ans{nullptr};
     const std::uint16_t* reverse_map{nullptr};
     const bitstream::PrefixEntryCode* prefix{nullptr};
+    std::uint32_t num_clusters{0};
 };
 
 // A coded stream on the device: as bitstream::CodedStream, its `num_words`
