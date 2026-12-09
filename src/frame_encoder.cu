@@ -1,5 +1,5 @@
-#include <string>
 #include <cstdio>
+#include <string>
 // Copyright (c) 2026 Martino Pilia
 // SPDX-License-Identifier: BSD-3-Clause
 
@@ -27,23 +27,25 @@
 #include "ac_clustering.h"
 #include "coeff_order.h"
 #include "entropy.h"
-#include "worker_pool.h"
 #include "frontend_fused.h"
 #include "frontend_quantize.h"
 #include "prefix_build.h"
 #include "quant_calibration.h"
+#include "src/bitstream/ans.h"
 #include "src/bitstream/container.h"
 #include "src/bitstream/frame_assembly.h"
-#include "src/bitstream/ans.h"
 #include "src/bitstream/token_stream.h"
 #include "token_coding.h"
 #include "vardct_layout.h"
+#include "worker_pool.h"
 
 namespace cujpegxl {
 namespace {
-__global__ void accumulate_order_statistics(unsigned* history, const unsigned* local, unsigned count) {
+__global__ void accumulate_order_statistics(unsigned* history, const unsigned* local,
+                                            unsigned count) {
     const unsigned index = blockIdx.x * blockDim.x + threadIdx.x;
-    if (index < count) history[index] += local[index];
+    if (index < count)
+        history[index] += local[index];
 }
 
 __global__ void age_histograms(unsigned* hist, unsigned n) {
@@ -288,8 +290,8 @@ FrameBuffers carve_frame_buffers(ArenaCarver& carver, std::size_t width, std::si
         .dc_stats_scratch = carver.take<std::uint8_t>(dc_group_stats_scratch_bytes(width, height)),
         .fb_pos = carver.take<std::size_t>(num_dc * DC_FIRST_BLOCK_STRIDE),
         .fbc = carver.take<std::size_t>(num_dc),
-        .dc_depth = carver.take<std::uint8_t>(2*codes),
-        .dc_bits = carver.take<std::uint16_t>(2*codes),
+        .dc_depth = carver.take<std::uint8_t>(2 * codes),
+        .dc_bits = carver.take<std::uint16_t>(2 * codes),
         .am_depth = carver.take<std::uint8_t>(codes),
         .am_bits = carver.take<std::uint16_t>(codes),
         .dc_fragments = carver.take<DcPrefixFragment>(2 + 8 * num_dc),
@@ -415,7 +417,8 @@ void Slot::release() {
             e = nullptr;
         }
     };
-    for (cudaEvent_t* e : {&input_ready, &forked, &layout_copied, &dc_sizes_copied, &ac_complete, &ac_coded}) {
+    for (cudaEvent_t* e :
+         {&input_ready, &forked, &layout_copied, &dc_sizes_copied, &ac_complete, &ac_coded}) {
         destroy_event(*e);
     }
     for (cudaEvent_t& e : stream_idle) {
@@ -473,11 +476,12 @@ struct FrameEncoder::State {
           arch{arch},
           depth{pipeline_depth},
           slots{std::make_unique<Slot[]>(pipeline_depth)} {
-        // A team per frame in flight: each waits on its frame's coding on the device, so frames code together.
-        const size_t teams=std::min(pipeline_depth,std::max(size_t{1},worker_threads));
-        for(size_t i=0;i<teams;i++){
-            const size_t count=worker_threads/teams+(i<worker_threads%teams);
-            drivers.emplace_back([this,count]{ drive(count); });
+        // A team per frame in flight: each waits on its frame's coding on the device, so frames
+        // code together.
+        const size_t teams = std::min(pipeline_depth, std::max(size_t{1}, worker_threads));
+        for (size_t i = 0; i < teams; i++) {
+            const size_t count = worker_threads / teams + (i < worker_threads % teams);
+            drivers.emplace_back([this, count] { drive(count); });
         }
     }
     State(const State&) = delete;
@@ -488,7 +492,8 @@ struct FrameEncoder::State {
             stop = true;
         }
         submitted_cv.notify_all();
-        for (auto& thread : drivers) thread.join();
+        for (auto& thread : drivers)
+            thread.join();
     }
     bool enqueue_frame(Slot& slot, const std::uint8_t* luma, std::size_t luma_pitch,
                        const std::uint8_t* chroma, std::size_t chroma_pitch,
@@ -523,7 +528,7 @@ bool FrameEncoder::State::enqueue_frame(Slot& slot, const std::uint8_t* luma,
 
     ArenaCarver measure{0};
     carve_frame_buffers(measure, width, height);
-    if (!slot.arena.reserve(measure.size()) || !slot.ac_lengths.reserve(3*num_ac+2) ||
+    if (!slot.arena.reserve(measure.size()) || !slot.ac_lengths.reserve(3 * num_ac + 2) ||
         !slot.calibration.reserve(1) || !slot.clustering.reserve(1) ||
         !slot.coeff_orders.reserve(1) || !slot.dc_sizes.reserve(num_dc)) {
         return false;
@@ -568,12 +573,14 @@ bool FrameEncoder::State::enqueue_frame(Slot& slot, const std::uint8_t* luma,
         return false;
     }
     slot.field_distance = distance;
-    if (submitted != 0 && cudaMemsetAsync(d.local_order, 0, sizeof(*d.local_order), slot.stream) != cudaSuccess)
+    if (submitted != 0 &&
+        cudaMemsetAsync(d.local_order, 0, sizeof(*d.local_order), slot.stream) != cudaSuccess)
         return false;
-    select_pair_precision(d.coeffs,width/8,height/8,d.quant_field,d.nz_grid,d.calibration,slot.stream);
-    if (!quantize_scan_residual(d.coeffs, d.acs, d.quant_field, d.calibration, width,
-                                height, d.ytox_map, d.ytob_map, d.ac, d.dc, d.nz_exact,
-                                d.nz_grid, d.local_order, slot.stream,
+    select_pair_precision(d.coeffs, width / 8, height / 8, d.quant_field, d.nz_grid, d.calibration,
+                          slot.stream);
+    if (!quantize_scan_residual(d.coeffs, d.acs, d.quant_field, d.calibration, width, height,
+                                d.ytox_map, d.ytob_map, d.ac, d.dc, d.nz_exact, d.nz_grid,
+                                d.local_order, slot.stream,
                                 submitted == 0 ? -1 : int(submitted % 16))) {
         return false;
     }
@@ -592,7 +599,8 @@ bool FrameEncoder::State::enqueue_frame(Slot& slot, const std::uint8_t* luma,
         cudaStreamWaitEvent(slot.dc_stream, slot.forked, 0) != cudaSuccess ||
         !dc_group_stats(d.dc, d.quant_field, d.acs, d.ytox_map, d.ytob_map, width, height,
                         d.dc_stats_scratch, d.dc_group_hist, d.fb_pos, d.fbc, slot.dc_stream) ||
-        !build_dc_group_blobs_device(width, height, d.dc_fragments, initialize_field, d.quant_field, d.dc_group_hist,
+        !build_dc_group_blobs_device(width, height, d.dc_fragments, initialize_field, d.quant_field,
+                                     d.dc_group_hist,
                                      d.dc_group_hist + 2 * num_dc * AC_HISTOGRAM_SIZE, d.fbc,
                                      d.dc_depth, d.dc_bits, d.am_depth, d.am_bits, d.pre, d.pre_off,
                                      d.pre_bits, d.mid, d.mid_off, d.mid_bits, slot.dc_stream) ||
@@ -613,37 +621,53 @@ bool FrameEncoder::State::enqueue_frame(Slot& slot, const std::uint8_t* luma,
                             cudaMemcpyDeviceToDevice, slot.stream) != cudaSuccess)
             return false;
     } else {
-        if (cudaStreamWaitEvent(slot.stream, slots[(submitted - 1) % depth].layout_copied, 0) != cudaSuccess)
+        if (cudaStreamWaitEvent(slot.stream, slots[(submitted - 1) % depth].layout_copied, 0) !=
+            cudaSuccess)
             return false;
         constexpr unsigned words = sizeof(CoeffOrderStats) / sizeof(unsigned);
         accumulate_order_statistics<<<(words + 255) / 256, 256, 0, slot.stream>>>(
-            reinterpret_cast<unsigned*>(order_history), reinterpret_cast<const unsigned*>(d.local_order), words);
+            reinterpret_cast<unsigned*>(order_history),
+            reinterpret_cast<const unsigned*>(d.local_order), words);
     }
-    if (!entropy_model.reserve(sizeof(AcClustering))) return false;
+    if (!entropy_model.reserve(sizeof(AcClustering)))
+        return false;
     auto model = reinterpret_cast<AcClustering*>(entropy_model.data());
     const bool refresh =
         submitted == 2 || submitted == 4 || submitted == 8 || (submitted && submitted % 16 == 0);
     if ((submitted == 0 || refresh) && !ac_coeff_orders(order_history, orders, slot.stream))
         return false;
-    if(submitted==0 && cudaMemsetAsync(order_history,0,sizeof(*order_history),slot.stream)!=cudaSuccess)return false;
-    if(refresh){
-        constexpr size_t words=sizeof(CoeffOrderStats)/4;
-        age_histograms<<<(words+255)/256,256,0,slot.stream>>>(reinterpret_cast<unsigned*>(order_history),words);
+    if (submitted == 0 &&
+        cudaMemsetAsync(order_history, 0, sizeof(*order_history), slot.stream) != cudaSuccess)
+        return false;
+    if (refresh) {
+        constexpr size_t words = sizeof(CoeffOrderStats) / 4;
+        age_histograms<<<(words + 255) / 256, 256, 0, slot.stream>>>(
+            reinterpret_cast<unsigned*>(order_history), words);
     }
-    auto st=slot.stream;
-    if(!slot.raw_gpu.reserve(ac_max_raw_words(width,height)*8))return false;
-    auto raw=reinterpret_cast<uint64_t*>(slot.raw_gpu.data());
-    if(!ac_build_histogram(d.ac,d.acs,d.nz_grid,d.nz_exact,orders,width,height,d.context_hist,
-         d.item_sizes,d.token_records,d.ac_counters,arch,st) ||
-       !ac_cluster_contexts(d.context_hist,d.cluster_scratch,model,st,submitted%16!=0) ||
-       !ac_token_layout(d.item_sizes,width,height,d.layout_scratch,d.ac_counters,d.chunk_base,d.layout,raw,st) ||
-       !ac_pack_tokens(d.acs,d.token_records,width,height,model->context_map,d.item_sizes,d.chunk_base,d.layout,0,num_ac,
-                       reinterpret_cast<uint16_t*>(d.body),raw,d.ac_counters,st) ||
-       cudaMemcpyAsync(slot.ac_lengths.data(),d.layout,(3*num_ac+2)*4,cudaMemcpyDeviceToHost,st)!=cudaSuccess ||
-       cudaMemcpyAsync(slot.calibration.data(),d.calibration,sizeof(QuantCalibration),cudaMemcpyDeviceToHost,st)!=cudaSuccess ||
-       cudaMemcpyAsync(slot.clustering.data(),model,sizeof(*model),cudaMemcpyDeviceToHost,st)!=cudaSuccess ||
-       cudaMemcpyAsync(slot.coeff_orders.data(),orders,sizeof(*orders),cudaMemcpyDeviceToHost,st)!=cudaSuccess ||
-       cudaEventRecord(slot.layout_copied,st)!=cudaSuccess || cudaEventRecord(slot.ac_complete,st)!=cudaSuccess)return false;
+    auto st = slot.stream;
+    if (!slot.raw_gpu.reserve(ac_max_raw_words(width, height) * 8))
+        return false;
+    auto raw = reinterpret_cast<uint64_t*>(slot.raw_gpu.data());
+    if (!ac_build_histogram(d.ac, d.acs, d.nz_grid, d.nz_exact, orders, width, height,
+                            d.context_hist, d.item_sizes, d.token_records, d.ac_counters, arch,
+                            st) ||
+        !ac_cluster_contexts(d.context_hist, d.cluster_scratch, model, st, submitted % 16 != 0) ||
+        !ac_token_layout(d.item_sizes, width, height, d.layout_scratch, d.ac_counters, d.chunk_base,
+                         d.layout, raw, st) ||
+        !ac_pack_tokens(d.acs, d.token_records, width, height, model->context_map, d.item_sizes,
+                        d.chunk_base, d.layout, 0, num_ac, reinterpret_cast<uint16_t*>(d.body), raw,
+                        d.ac_counters, st) ||
+        cudaMemcpyAsync(slot.ac_lengths.data(), d.layout, (3 * num_ac + 2) * 4,
+                        cudaMemcpyDeviceToHost, st) != cudaSuccess ||
+        cudaMemcpyAsync(slot.calibration.data(), d.calibration, sizeof(QuantCalibration),
+                        cudaMemcpyDeviceToHost, st) != cudaSuccess ||
+        cudaMemcpyAsync(slot.clustering.data(), model, sizeof(*model), cudaMemcpyDeviceToHost,
+                        st) != cudaSuccess ||
+        cudaMemcpyAsync(slot.coeff_orders.data(), orders, sizeof(*orders), cudaMemcpyDeviceToHost,
+                        st) != cudaSuccess ||
+        cudaEventRecord(slot.layout_copied, st) != cudaSuccess ||
+        cudaEventRecord(slot.ac_complete, st) != cudaSuccess)
+        return false;
     return true;
 }
 
@@ -692,43 +716,54 @@ EncodeResult FrameCodeWriter::write(Slot& slot) {
 
     using namespace bitstream;
     // The layout: num_ac + 1 token offsets, num_ac + 1 raw word offsets, num_ac raw bit counts
-    auto st=slot.stream;auto off=slot.ac_lengths.data();auto rb=off+2*(num_ac+1);
-    auto& model=*slot.clustering.data();
-    AcGlobalBuilder builder(model,*slot.coeff_orders.data(),num_ac,code);
-    workers.run([&](size_t t){
-       if(t==0)builder.build_coeff_orders();
-       if(t==1 || workers.size()==1)builder.build_context_map();
-       for(size_t c=t;c<model.num_clusters;c+=workers.size())builder.build_cluster(c);
+    auto st = slot.stream;
+    auto off = slot.ac_lengths.data();
+    auto rb = off + 2 * (num_ac + 1);
+    auto& model = *slot.clustering.data();
+    AcGlobalBuilder builder(model, *slot.coeff_orders.data(), num_ac, code);
+    workers.run([&](size_t t) {
+        if (t == 0)
+            builder.build_coeff_orders();
+        if (t == 1 || workers.size() == 1)
+            builder.build_context_map();
+        for (size_t c = t; c < model.num_clusters; c += workers.size())
+            builder.build_cluster(c);
     });
-    ac_global=builder.finish();
-    // The streams are coded on the device, each into a word slot that holds its worst case, and placed one after
-    // another there: only the coded bytes come back.
+    ac_global = builder.finish();
+    // The streams are coded on the device, each into a word slot that holds its worst case, and
+    // placed one after another there: only the coded bytes come back.
     slot_end.resize(num_ac);
     std::size_t used{0};
     for (std::size_t i{0}; i < num_ac; ++i) {
-        used += coded_stream_capacity_words(TokenStream{nullptr, off[i + 1] - off[i], nullptr, rb[i]});
+        used +=
+            coded_stream_capacity_words(TokenStream{nullptr, off[i + 1] - off[i], nullptr, rb[i]});
         slot_end[i] = used;
     }
-    // The code tables and slot ends lead the arena, staged in pinned memory laid out alike so that one copy
-    // uploads them; the arena is sized once for any frame of this size, as growing it would stall the device.
-    const auto carve = [&](ArenaCarver& carver, std::size_t num_entries, std::size_t reverse_map_size,
-                           std::size_t num_words) {
+    // The code tables and slot ends lead the arena, staged in pinned memory laid out alike so that
+    // one copy uploads them; the arena is sized once for any frame of this size, as growing it
+    // would stall the device.
+    const auto carve = [&](ArenaCarver& carver, std::size_t num_entries,
+                           std::size_t reverse_map_size, std::size_t num_words) {
         return std::tuple{carver.take<AnsEntryCode>(code.use_prefix_code ? 0 : num_entries),
                           carver.take<std::uint16_t>(reverse_map_size),
                           carver.take<PrefixEntryCode>(code.use_prefix_code ? num_entries : 0),
-                          carver.take<std::size_t>(num_ac), carver.take<std::uint64_t>(num_words),
-                          carver.take<DeviceCodedStream>(num_ac), carver.take<std::uint32_t>(num_ac),
+                          carver.take<std::size_t>(num_ac),
+                          carver.take<std::uint64_t>(num_words),
+                          carver.take<DeviceCodedStream>(num_ac),
+                          carver.take<std::uint32_t>(num_ac),
                           carver.take<std::uint8_t>(8 * num_words)};
     };
     ArenaCarver worst{0};
-    const std::size_t worst_words{(32 * num_ac + 16 * ac_max_tokens(width, height) +
-                                   64 * ac_max_raw_words(width, height)) / 64 + 3 * num_ac};
-    const std::size_t worst_tables{reinterpret_cast<std::uintptr_t>(
-        std::get<4>(carve(worst, std::size_t{1} << 16, AC_MAX_CLUSTERS * ANS_TAB_SIZE, worst_words)))};
+    const std::size_t worst_words{
+        (32 * num_ac + 16 * ac_max_tokens(width, height) + 64 * ac_max_raw_words(width, height)) /
+            64 +
+        3 * num_ac};
+    const std::size_t worst_tables{reinterpret_cast<std::uintptr_t>(std::get<4>(
+        carve(worst, std::size_t{1} << 16, AC_MAX_CLUSTERS * ANS_TAB_SIZE, worst_words)))};
     const std::size_t num_entries{code.use_prefix_code ? code.prefix.size() : code.ans.size()};
     ArenaCarver tables{0};
-    const std::size_t table_bytes{
-        reinterpret_cast<std::uintptr_t>(std::get<4>(carve(tables, num_entries, code.reverse_map.size(), 0)))};
+    const std::size_t table_bytes{reinterpret_cast<std::uintptr_t>(
+        std::get<4>(carve(tables, num_entries, code.reverse_map.size(), 0)))};
     if (!slot.coding.reserve(worst.size()) || !slot.coding_tables.reserve(worst_tables) ||
         !slot.ac_sizes.reserve(num_ac)) {
         return ENCODE_FAILED;
@@ -742,23 +777,29 @@ EncodeResult FrameCodeWriter::write(Slot& slot) {
     ArenaCarver carver{reinterpret_cast<std::uintptr_t>(slot.coding.data())};
     const auto [ans, reverse_map, prefix, ends, words, coded, sizes, ac_bytes] =
         carve(carver, num_entries, code.reverse_map.size(), used);
-    const DeviceTokenCode device_code{code.use_prefix_code, ans, reverse_map, prefix,
-                                      static_cast<std::uint32_t>(code.reverse_map.size() / ANS_TAB_SIZE)};
-    const DeviceTokenStreams device_streams{reinterpret_cast<const std::uint16_t*>(slot.device.body),
-                                            reinterpret_cast<const std::uint64_t*>(slot.raw_gpu.data()),
-                                            slot.device.layout, static_cast<std::uint32_t>(num_ac)};
-    if (cudaMemcpyAsync(slot.coding.data(), slot.coding_tables.data(), table_bytes, cudaMemcpyHostToDevice, st) !=
-            cudaSuccess ||
-        !code_token_streams_device(device_code, device_streams, ends, words, coded, sizes, ac_bytes, st) ||
-        cudaMemcpyAsync(slot.ac_sizes.data(), sizes, num_ac * sizeof(std::uint32_t), cudaMemcpyDeviceToHost, st) !=
-            cudaSuccess ||
-        cudaEventRecord(slot.ac_coded, st) != cudaSuccess || cudaEventSynchronize(slot.ac_coded) != cudaSuccess) {
+    const DeviceTokenCode device_code{
+        code.use_prefix_code, ans, reverse_map, prefix,
+        static_cast<std::uint32_t>(code.reverse_map.size() / ANS_TAB_SIZE)};
+    const DeviceTokenStreams device_streams{
+        reinterpret_cast<const std::uint16_t*>(slot.device.body),
+        reinterpret_cast<const std::uint64_t*>(slot.raw_gpu.data()), slot.device.layout,
+        static_cast<std::uint32_t>(num_ac)};
+    if (cudaMemcpyAsync(slot.coding.data(), slot.coding_tables.data(), table_bytes,
+                        cudaMemcpyHostToDevice, st) != cudaSuccess ||
+        !code_token_streams_device(device_code, device_streams, ends, words, coded, sizes, ac_bytes,
+                                   st) ||
+        cudaMemcpyAsync(slot.ac_sizes.data(), sizes, num_ac * sizeof(std::uint32_t),
+                        cudaMemcpyDeviceToHost, st) != cudaSuccess ||
+        cudaEventRecord(slot.ac_coded, st) != cudaSuccess ||
+        cudaEventSynchronize(slot.ac_coded) != cudaSuccess) {
         return ENCODE_FAILED;
     }
     const std::uint32_t* lengths{slot.ac_sizes.data()};
     const size_t ac_total{std::accumulate(lengths, lengths + num_ac, size_t{0})};
-    if(cudaEventSynchronize(slot.dc_sizes_copied)!=cudaSuccess)return ENCODE_FAILED;
-    entropy.cpu_us=us_since(entropy_cpu_start);auto assembly_start=Clock::now();
+    if (cudaEventSynchronize(slot.dc_sizes_copied) != cudaSuccess)
+        return ENCODE_FAILED;
+    entropy.cpu_us = us_since(entropy_cpu_start);
+    auto assembly_start = Clock::now();
     const size_t dc_total =
         std::accumulate(slot.dc_sizes.data(), slot.dc_sizes.data() + num_dc, size_t{0});
     if (dc_total > caps.dc_groups)
@@ -777,10 +818,14 @@ EncodeResult FrameCodeWriter::write(Slot& slot) {
     auto p = std::copy(framing.begin(), framing.end(), slot.out_file);
     p = std::copy(head.begin(), head.end(), p);
     p = std::copy(dc_global.begin(), dc_global.end(), p);
-    if (cudaMemcpyAsync(p,slot.device.dc_body,dc_total,cudaMemcpyDeviceToHost,st)!=cudaSuccess)return ENCODE_FAILED;
-    p=std::copy(ac_global.begin(),ac_global.end(),p+dc_total);
-    if(cudaMemcpyAsync(p,ac_bytes,ac_total,cudaMemcpyDeviceToHost,st)!=cudaSuccess)return ENCODE_FAILED;
-    if(cudaStreamSynchronize(st)!=cudaSuccess)return ENCODE_FAILED;
+    if (cudaMemcpyAsync(p, slot.device.dc_body, dc_total, cudaMemcpyDeviceToHost, st) !=
+        cudaSuccess)
+        return ENCODE_FAILED;
+    p = std::copy(ac_global.begin(), ac_global.end(), p + dc_total);
+    if (cudaMemcpyAsync(p, ac_bytes, ac_total, cudaMemcpyDeviceToHost, st) != cudaSuccess)
+        return ENCODE_FAILED;
+    if (cudaStreamSynchronize(st) != cudaSuccess)
+        return ENCODE_FAILED;
     if (slot.stats != nullptr) {
         assembly.cpu_us = us_since(assembly_start);
         slot.stats->push_back(entropy);
@@ -789,8 +834,8 @@ EncodeResult FrameCodeWriter::write(Slot& slot) {
     return {EncodeStatus::OK, total};
 }
 
-FrameEncoder::FrameEncoder(std::int32_t device_ordinal, GpuArch arch,
-                           std::size_t worker_threads, std::size_t pipeline_depth)
+FrameEncoder::FrameEncoder(std::int32_t device_ordinal, GpuArch arch, std::size_t worker_threads,
+                           std::size_t pipeline_depth)
     : state_{std::make_unique<State>(device_ordinal, arch, worker_threads, pipeline_depth)} {
     assert(pipeline_depth >= 1);
 }
@@ -850,7 +895,8 @@ EncodeResult FrameEncoder::receive() {
     assert(in_flight() > 0);
     State& s{*state_};
     std::unique_lock<std::mutex> lock{s.mutex};
-    s.completed_cv.wait(lock, [&s] { return s.slots[s.received % s.depth].finished == s.received; });
+    s.completed_cv.wait(lock,
+                        [&s] { return s.slots[s.received % s.depth].finished == s.received; });
     const EncodeResult result{s.slots[s.received % s.depth].result};
     ++s.received;
     return result;

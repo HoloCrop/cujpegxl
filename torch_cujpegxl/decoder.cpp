@@ -21,7 +21,9 @@ void decode_camera_groups(float*, const int32_t*, camera_plan, const camera_bloc
                           cudaStream_t);
 
 namespace {
-struct CameraStreamError : std::runtime_error { using std::runtime_error::runtime_error; };
+struct CameraStreamError : std::runtime_error {
+    using std::runtime_error::runtime_error;
+};
 
 void validate_group(const at::Tensor& status, size_t index) {
     if (*status.data_ptr<int>() != 0)
@@ -63,7 +65,8 @@ struct PendingDecode {
 
     at::Tensor on_current_stream() {
         for (const auto& event : checked)
-            if (event.isCreated()) event.synchronize();
+            if (event.isCreated())
+                event.synchronize();
         validate();
         auto consumer = c10::cuda::getCurrentCUDAStream(pixels.get_device());
         ready.block(consumer);
@@ -80,8 +83,8 @@ struct Decoder {
                     "invalid image dimensions");
     }
 
-    at::Tensor batch(std::span<const std::string_view> files,
-                     std::optional<at::Tensor> maps, PendingDecode* pending = nullptr) const {
+    at::Tensor batch(std::span<const std::string_view> files, std::optional<at::Tensor> maps,
+                     PendingDecode* pending = nullptr) const {
         c10::cuda::CUDAGuard guard(device);
         TORCH_CHECK(files.size() > 0 && files.size() <= 65535, "expected 1 to 65535 files");
         int ow = width, oh = height;
@@ -134,7 +137,8 @@ struct Decoder {
             if (payload.error)
                 std::rethrow_exception(payload.error);
             if (size < 0)
-                throw CameraStreamError("invalid or unsupported camera JPEG XL at batch index " + std::to_string(i));
+                throw CameraStreamError("invalid or unsupported camera JPEG XL at batch index " +
+                                        std::to_string(i));
             auto gpu_metadata = metadata.to(device, true);
             auto gpu_values = payload.values.narrow(0, 0, size).to(device, true);
             auto gpu_tables = reinterpret_cast<const camera_tables*>(gpu_metadata.data_ptr());
@@ -191,7 +195,8 @@ struct Decoder {
                 if (error)
                     std::rethrow_exception(error);
         }
-        if (pending) pending->ready.record(caller);
+        if (pending)
+            pending->ready.record(caller);
         return out;
     }
 };
@@ -207,7 +212,8 @@ static std::string_view view_bytes(const py::bytes& bytes) {
 static std::vector<std::string_view> byte_views(const std::vector<py::bytes>& images) {
     std::vector<std::string_view> files;
     files.reserve(images.size());
-    for (const auto& image : images) files.emplace_back(view_bytes(image));
+    for (const auto& image : images)
+        files.emplace_back(view_bytes(image));
     return files;
 }
 
@@ -215,7 +221,8 @@ void register_decoder(py::module_& module) {
     py::register_exception<CameraStreamError>(module, "CameraStreamError", PyExc_RuntimeError);
     py::class_<PendingDecode>(module, "_PendingDecode")
         .def("result", &PendingDecode::result, py::call_guard<py::gil_scoped_release>())
-        .def("on_current_stream", &PendingDecode::on_current_stream, py::call_guard<py::gil_scoped_release>());
+        .def("on_current_stream", &PendingDecode::on_current_stream,
+             py::call_guard<py::gil_scoped_release>());
     py::class_<Decoder>(module, "Decoder")
         .def(py::init<int, int, c10::DeviceIndex>(), py::arg("width"), py::arg("height"),
              py::arg("device_index") = 0)
@@ -236,12 +243,15 @@ void register_decoder(py::module_& module) {
                 return decoder.batch(files, maps);
             },
             py::arg("images"), py::arg("maps") = py::none())
-        .def("_enqueue", [](const Decoder& decoder, const std::vector<py::bytes>& images,
-                            std::optional<at::Tensor> maps) {
-            auto files = byte_views(images);
-            py::gil_scoped_release release;
-            auto pending = std::make_unique<PendingDecode>();
-            pending->pixels = decoder.batch(files, maps, pending.get());
-            return pending;
-        }, py::arg("images"), py::arg("maps") = py::none());
+        .def(
+            "_enqueue",
+            [](const Decoder& decoder, const std::vector<py::bytes>& images,
+               std::optional<at::Tensor> maps) {
+                auto files = byte_views(images);
+                py::gil_scoped_release release;
+                auto pending = std::make_unique<PendingDecode>();
+                pending->pixels = decoder.batch(files, maps, pending.get());
+                return pending;
+            },
+            py::arg("images"), py::arg("maps") = py::none());
 }

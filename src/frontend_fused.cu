@@ -194,12 +194,16 @@ struct LumaCostWeight {
     float threshold;
 };
 
-template<int N> struct LumaCostWeights { LumaCostWeight values[N*N]; };
+template <int N>
+struct LumaCostWeights {
+    LumaCostWeight values[N * N];
+};
 
-template<int N>
-constexpr LumaCostWeights<N> luma_cost_weights(const DequantWeightPairs<N*N>& weights) {
+template <int N>
+constexpr LumaCostWeights<N> luma_cost_weights(const DequantWeightPairs<N * N>& weights) {
     LumaCostWeights<N> result{};
-    for (int i=0; i<N*N; ++i) result.values[i] = {weights.w[1][i], ac_deadzone(N,1).threshold(i)};
+    for (int i = 0; i < N * N; ++i)
+        result.values[i] = {weights.w[1][i], ac_deadzone(N, 1).threshold(i)};
     return result;
 }
 
@@ -217,7 +221,9 @@ __device__ inline void accumulate_coeff_cost(float coeff, int fx, int fy, int n,
         return;
     }
     const int index = fx * n + fy;
-    const auto entry = n == 8 ? costs8.values[index] : n == 16 ? costs16.values[index] : costs32.values[index];
+    const auto entry = n == 8    ? costs8.values[index]
+                       : n == 16 ? costs16.values[index]
+                                 : costs32.values[index];
     const DequantWeightPair w = entry.weight;
     const float steps = div_rn(coeff * qgsf, w.weight, w.inv_weight);
     const float q = fabsf(steps) < entry.threshold ? 0.0f : rintf(steps);
@@ -300,7 +306,7 @@ __device__ inline int dct32_lane_fy(int part, int lane, int m) {
 // Only the chosen transforms' Y coefficients are stored to y_plane. Inlined, it
 // keeps the kernel's range of tid, so the lane and warp arithmetic stays
 // unsigned.
-template<int RowsOffset=SELECT_ROWS8_OFFSET>
+template <int RowsOffset = SELECT_ROWS8_OFFSET>
 __device__ __forceinline__ std::uint32_t select_transforms(float* __restrict__ select,
                                                            std::size_t rbx, std::size_t rby,
                                                            std::size_t bw, int tile_bw, int tile_bh,
@@ -312,19 +318,24 @@ __device__ __forceinline__ std::uint32_t select_transforms(float* __restrict__ s
     float* rows = select + RowsOffset;
     if (column < 4) {
         float values[8];
-        dct_vector<8,8>(select + lane*TILE_STRIDE + column*8, 0, values);
-        float* dst = rows + (4*column + lane/8)*8*9 + lane%8;
+        dct_vector<8, 8>(select + lane * TILE_STRIDE + column * 8, 0, values);
+        float* dst = rows + (4 * column + lane / 8) * 8 * 9 + lane % 8;
 #pragma unroll
-        for(int f=0; f<8; ++f) dst[f*9]=values[f];
+        for (int f = 0; f < 8; ++f)
+            dst[f * 9] = values[f];
     }
     __syncthreads();
-    if(column < tile_bw && lane/8 < tile_bh) {
+    if (column < tile_bw && lane / 8 < tile_bh) {
         float values[8];
-        dct_vector<8,8>(rows + (32*column+lane)*9, 0, values);
+        dct_vector<8, 8>(rows + (32 * column + lane) * 9, 0, values);
 #pragma unroll
-        for(int f=0; f<8; ++f) values[f]*=DCT2D_SCALE<8>;
-        if(lane%8==0) acs[(rby+lane/8)*bw+rbx+column]=8;
-        store_half8(y_plane+covered_plane_slot(8,rbx+column,rby+lane/8,bw,8*(lane%8)), values);
+        for (int f = 0; f < 8; ++f)
+            values[f] *= DCT2D_SCALE<8>;
+        if (lane % 8 == 0)
+            acs[(rby + lane / 8) * bw + rbx + column] = 8;
+        store_half8(
+            y_plane + covered_plane_slot(8, rbx + column, rby + lane / 8, bw, 8 * (lane % 8)),
+            values);
     }
     return 0x08080808u;
 }
@@ -692,26 +703,30 @@ struct Rgb8View {
     std::size_t pitch;
 };
 // Match centered horizontal 4:2:2 chroma sampling before the RGB-to-XYB transform.
-__device__ void rgb422_to_xyb(Rgb8View image, int x, int y, int width,
-                              float& out_x, float& out_y, float& out_b) {
+__device__ void rgb422_to_xyb(Rgb8View image, int x, int y, int width, float& out_x, float& out_y,
+                              float& out_b) {
     const auto* row = reinterpret_cast<const uchar3*>(image.pixels + size_t(y) * image.pitch);
     const auto sample = [&](int column) { return row[min(max(column, 0), width - 1)]; };
-    const auto pixel=sample(x);
-    const int yy=(19595*pixel.x+38470*pixel.y+7471*pixel.z+32768)>>16;
-    const int pair=(x&~15)+2*(x&7);
-    const auto cb=[](uchar3 v){return (32768*v.z-11059*v.x-21709*v.y+8421375)>>16;};
-    const auto cr=[](uchar3 v){return (32768*v.x-27439*v.y-5329*v.z+8421375)>>16;};
-    const auto a=sample(pair), b=sample(pair+1);
-    const int bias=1;
-    out_x=(x&8)?0.f:(((cb(a)+cb(b)+bias)/2)-128)*(1.f/255.f);
-    out_b=(x&8)?0.f:(((cr(a)+cr(b)+bias)/2)-128)*(1.f/255.f);
-    out_y=(yy-128)*(1.f/255.f);
+    const auto pixel = sample(x);
+    const int yy = (19595 * pixel.x + 38470 * pixel.y + 7471 * pixel.z + 32768) >> 16;
+    const int pair = (x & ~15) + 2 * (x & 7);
+    const auto cb = [](uchar3 v) {
+        return (32768 * v.z - 11059 * v.x - 21709 * v.y + 8421375) >> 16;
+    };
+    const auto cr = [](uchar3 v) {
+        return (32768 * v.x - 27439 * v.y - 5329 * v.z + 8421375) >> 16;
+    };
+    const auto a = sample(pair), b = sample(pair + 1);
+    const int bias = 1;
+    out_x = (x & 8) ? 0.f : (((cb(a) + cb(b) + bias) / 2) - 128) * (1.f / 255.f);
+    out_b = (x & 8) ? 0.f : (((cr(a) + cr(b) + bias) / 2) - 128) * (1.f / 255.f);
+    out_y = (yy - 128) * (1.f / 255.f);
 }
 
 // The fixed DCT8 RGB frontend needs one luma workspace and two chroma tiles.
-constexpr size_t RGB_LUMA_FLOATS=TILE_FLOATS+128*9;
-constexpr size_t RGB_TILE_BYTES=(RGB_LUMA_FLOATS+2*TILE_FLOATS)*sizeof(float);
-static_assert(RGB_LUMA_FLOATS>=2*REGION_ROWS_FLOATS);
+constexpr size_t RGB_LUMA_FLOATS = TILE_FLOATS + 128 * 9;
+constexpr size_t RGB_TILE_BYTES = (RGB_LUMA_FLOATS + 2 * TILE_FLOATS) * sizeof(float);
+static_assert(RGB_LUMA_FLOATS >= 2 * REGION_ROWS_FLOATS);
 
 // The 8-bit sRGB pixel the compact frontend codes, at a pixel inside the image.
 __device__ inline uchar3 compact_pixel(Rgb8View image, int x, int y, int, int) {
@@ -739,38 +754,43 @@ __device__ inline void compact_rgb_tile(View image, int width, int height, size_
                                         float mul_pb, __half* coeffs, int8_t* acs,
                                         float* adaptive_field, uint32_t* histogram,
                                         float* scratch) {
-    const int tid=threadIdx.x,lane=tid%32,warp=tid/32;
-    const size_t bx=blockIdx.x*TB,by=blockIdx.y*TB,plane=bw*bh*64;
-    const int cols=int(min(bw-bx,size_t(TB))),rows=int(min(bh-by,size_t(TB)));
-    float* cb_tile=scratch+RGB_LUMA_FLOATS;
-    float* cr_tile=cb_tile+TILE_FLOATS;
-    const int x=min(int(bx*8)+lane,width-1);
-    #pragma unroll
-    for(int i=tid;i<TILE_SAMPLES;i+=FRONTEND_THREADS){
-        const int row=i/32,sy=min(int(by*8)+row,height-1);
+    const int tid = threadIdx.x, lane = tid % 32, warp = tid / 32;
+    const size_t bx = blockIdx.x * TB, by = blockIdx.y * TB, plane = bw * bh * 64;
+    const int cols = int(min(bw - bx, size_t(TB))), rows = int(min(bh - by, size_t(TB)));
+    float* cb_tile = scratch + RGB_LUMA_FLOATS;
+    float* cr_tile = cb_tile + TILE_FLOATS;
+    const int x = min(int(bx * 8) + lane, width - 1);
+#pragma unroll
+    for (int i = tid; i < TILE_SAMPLES; i += FRONTEND_THREADS) {
+        const int row = i / 32, sy = min(int(by * 8) + row, height - 1);
         const auto v = compact_pixel(image, x, sy, width, height);
-        const int y=(19595*v.x+38470*v.y+7471*v.z+32768)>>16;
-        const int cb=(32768*v.z-11059*v.x-21709*v.y+8421375)>>16;
-        const int cr=(32768*v.x-27439*v.y-5329*v.z+8421375)>>16;
-        const int pair=(x&16)+2*(x&7);
-        const unsigned uv=unsigned(cb)|(unsigned(cr)<<16);
-        const unsigned sum=__shfl_sync(~0u,uv,pair)+__shfl_sync(~0u,uv,pair+1);
-        const int idx=row*TILE_STRIDE+lane;
-        scratch[idx]=(y-128)*(1.f/255.f);
-        cb_tile[idx]=__half2float(__float2half_rn((x&8)?0.f:(int(((sum&65535)+1)/2)-128)*(1.f/255.f)));
-        cr_tile[idx]=__half2float(__float2half_rn((x&8)?0.f:(int(((sum>>16)+1)/2)-128)*(1.f/255.f)));
+        const int y = (19595 * v.x + 38470 * v.y + 7471 * v.z + 32768) >> 16;
+        const int cb = (32768 * v.z - 11059 * v.x - 21709 * v.y + 8421375) >> 16;
+        const int cr = (32768 * v.x - 27439 * v.y - 5329 * v.z + 8421375) >> 16;
+        const int pair = (x & 16) + 2 * (x & 7);
+        const unsigned uv = unsigned(cb) | (unsigned(cr) << 16);
+        const unsigned sum = __shfl_sync(~0u, uv, pair) + __shfl_sync(~0u, uv, pair + 1);
+        const int idx = row * TILE_STRIDE + lane;
+        scratch[idx] = (y - 128) * (1.f / 255.f);
+        cb_tile[idx] = __half2float(
+            __float2half_rn((x & 8) ? 0.f : (int(((sum & 65535) + 1) / 2) - 128) * (1.f / 255.f)));
+        cr_tile[idx] = __half2float(
+            __float2half_rn((x & 8) ? 0.f : (int(((sum >> 16) + 1) / 2) - 128) * (1.f / 255.f)));
     }
-    if(adaptive_field!=nullptr && tid<TB*TB && tid%TB<cols && tid/TB<rows)
-        adaptive_field[(by+tid/TB)*bw+bx+tid%TB]=mul_pb;
-    if(adaptive_field!=nullptr && blockIdx.x==0 && blockIdx.y==0 && tid==0)
-        histogram[field_bin(mul_pb)]=uint32_t(bw*bh);
+    if (adaptive_field != nullptr && tid < TB * TB && tid % TB < cols && tid / TB < rows)
+        adaptive_field[(by + tid / TB) * bw + bx + tid % TB] = mul_pb;
+    if (adaptive_field != nullptr && blockIdx.x == 0 && blockIdx.y == 0 && tid == 0)
+        histogram[field_bin(mul_pb)] = uint32_t(bw * bh);
     __syncthreads();
-    const unsigned layout=select_transforms<TILE_FLOATS>(scratch,bx,by,bw,cols,rows,0.f,0.f,acs,coeffs+plane,tid);
+    const unsigned layout = select_transforms<TILE_FLOATS>(scratch, bx, by, bw, cols, rows, 0.f,
+                                                           0.f, acs, coeffs + plane, tid);
     __syncthreads();
-    float* cb_out=scratch;float* cr_out=scratch+REGION_ROWS_FLOATS;
-    region_coeffs_mma({cb_tile,cr_tile},layout,{cb_out,cr_out},warp,lane);
+    float* cb_out = scratch;
+    float* cr_out = scratch + REGION_ROWS_FLOATS;
+    region_coeffs_mma({cb_tile, cr_tile}, layout, {cb_out, cr_out}, warp, lane);
     __syncthreads();
-    store_region_coeffs({cb_out,cr_out},layout,bx,by,bw,cols,rows,{coeffs,coeffs+2*plane},tid);
+    store_region_coeffs({cb_out, cr_out}, layout, bx, by, bw, cols, rows,
+                        {coeffs, coeffs + 2 * plane}, tid);
 }
 
 template <typename View>
@@ -781,10 +801,12 @@ __global__ void __launch_bounds__(FRONTEND_THREADS, FRONTEND_BLOCKS_PER_SM[COMPI
                           std::int8_t* __restrict__ acs, float* __restrict__ adaptive_field,
                           std::uint32_t* __restrict__ field_histogram) {
     constexpr bool compact = DCT_MMA;
-    __shared__ __align__(16) unsigned char workspace_bytes[compact?RGB_TILE_BYTES:WORKSPACE_BYTES];
-    if constexpr(compact){
-        compact_rgb_tile(image,int(width),int(height),bw,bh,mul_pb,coeffs,acs,adaptive_field,
-                         field_histogram,reinterpret_cast<float*>(workspace_bytes));
+    __shared__ __align__(
+        16) unsigned char workspace_bytes[compact ? RGB_TILE_BYTES : WORKSPACE_BYTES];
+    if constexpr (compact) {
+        compact_rgb_tile(image, int(width), int(height), bw, bh, mul_pb, coeffs, acs,
+                         adaptive_field, field_histogram,
+                         reinterpret_cast<float*>(workspace_bytes));
         return;
     }
     float* workspace{reinterpret_cast<float*>(workspace_bytes)};
@@ -945,7 +967,8 @@ Nv12Textures::~Nv12Textures() {
 template <typename View>
 bool encode_view(View image, std::size_t width, std::size_t height, float distance, __half* coeffs,
                  std::int8_t* acs, float* adaptive_field, std::uint32_t* field_histogram,
-                 std::int32_t* quant_field, QuantCalibration* calibration, cudaStream_t stream, bool initialize_field) {
+                 std::int32_t* quant_field, QuantCalibration* calibration, cudaStream_t stream,
+                 bool initialize_field) {
     const std::size_t bw{padded_422_width(width) / 8};
     const std::size_t bh{padded_to_blocks(height) / 8};
     const std::uint32_t blocks{static_cast<std::uint32_t>(bw * bh)};
@@ -1007,10 +1030,9 @@ bool encode_frontend(const Nv12Textures& image, std::size_t width, std::size_t h
                      float distance, __half* coeffs, std::int8_t* acs, float* adaptive_field,
                      std::uint32_t* field_histogram, std::int32_t* quant_field,
                      QuantCalibration* calibration, cudaStream_t stream, bool initialize_field) {
-    return image.valid() &&
-           encode_view(Nv12View{image.luma(), image.chroma()}, width, height, distance, coeffs, acs,
-                       adaptive_field, field_histogram, quant_field, calibration, stream,
-                       initialize_field);
+    return image.valid() && encode_view(Nv12View{image.luma(), image.chroma()}, width, height,
+                                        distance, coeffs, acs, adaptive_field, field_histogram,
+                                        quant_field, calibration, stream, initialize_field);
 }
 bool encode_rgb_frontend(const std::uint8_t* rgb, std::size_t pitch, std::size_t width,
                          std::size_t height, float distance, __half* coeffs, std::int8_t* acs,

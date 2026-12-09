@@ -87,32 +87,41 @@ __device__ std::uint32_t pack_signed(std::int32_t value) {
 // with the neighbors taken within the block's DC group (origin bx0, by0). DC is
 // coded losslessly, so the original neighbor values reproduce the decoder's, and
 // every residual is independent (no reconstruction dependency).
-struct DcDecision {int prediction; unsigned offset;};
-__device__ DcDecision select_dc(const int* dc,int ch,size_t blocks,size_t bw,size_t bx,size_t by,size_t x0,size_t y0) {
- const int stride=ch==1?1:2;
- const int* at=dc+ch*blocks+by*bw+bx;
- const int left=bx>x0?at[-stride]:by>y0?at[-int(bw)]:0;
- const int top=by>y0?at[-int(bw)]:left;
- const int nw=by>y0&&bx>x0?at[-int(bw)-stride]:left;
- const int ne=by>y0 && bx+stride<bw && bx+stride<x0+256?at[-int(bw)+stride]:top;
- const int average=(left+top)/2;
- const int gradient=clamped_gradient(left,top,nw);
- if (ch==1) {
- if (abs(left-nw) <= 6) {
-  if (abs(nw-top) <= 7) return {average,256};
-  return {gradient,320};
- } else {
-  if (abs(top-ne) <= 7) return {gradient,384};
-  return {gradient,448};
- }
- }
- if (abs(top) <= 4) {
-  if (abs(left) <= 3) return {average,0};
-  return {top,64};
- } else {
-  if (abs(nw-top) <= 7) return {average,128};
-  return {gradient,192};
- }
+struct DcDecision {
+    int prediction;
+    unsigned offset;
+};
+__device__ DcDecision select_dc(const int* dc, int ch, size_t blocks, size_t bw, size_t bx,
+                                size_t by, size_t x0, size_t y0) {
+    const int stride = ch == 1 ? 1 : 2;
+    const int* at = dc + ch * blocks + by * bw + bx;
+    const int left = bx > x0 ? at[-stride] : by > y0 ? at[-int(bw)] : 0;
+    const int top = by > y0 ? at[-int(bw)] : left;
+    const int nw = by > y0 && bx > x0 ? at[-int(bw) - stride] : left;
+    const int ne =
+        by > y0 && bx + stride < bw && bx + stride < x0 + 256 ? at[-int(bw) + stride] : top;
+    const int average = (left + top) / 2;
+    const int gradient = clamped_gradient(left, top, nw);
+    if (ch == 1) {
+        if (abs(left - nw) <= 6) {
+            if (abs(nw - top) <= 7)
+                return {average, 256};
+            return {gradient, 320};
+        } else {
+            if (abs(top - ne) <= 7)
+                return {gradient, 384};
+            return {gradient, 448};
+        }
+    }
+    if (abs(top) <= 4) {
+        if (abs(left) <= 3)
+            return {average, 0};
+        return {top, 64};
+    } else {
+        if (abs(nw - top) <= 7)
+            return {average, 128};
+        return {gradient, 192};
+    }
 }
 // libjxl AcStrategyType raw value for a square block side (DCT=0, DCT16X16=4,
 // DCT32X32=5).
@@ -286,8 +295,8 @@ __device__ DcCtx build_dc_ctx(std::uint32_t g, const std::int32_t* dc, std::uint
     c.by0 = (g / xdg) * side;
     c.gbw = min(side, bw - c.bx0);
     c.gbh = min(side, bh - c.by0);
-    c.dcd = dc_depth + 2*g * AC_HISTOGRAM_SIZE;
-    c.dcb = dc_bits + 2*g * AC_HISTOGRAM_SIZE;
+    c.dcd = dc_depth + 2 * g * AC_HISTOGRAM_SIZE;
+    c.dcb = dc_bits + 2 * g * AC_HISTOGRAM_SIZE;
     c.amd = acmeta_depth + g * AC_HISTOGRAM_SIZE;
     c.amb = acmeta_bits + g * AC_HISTOGRAM_SIZE;
     c.pre = blob_pre + blob_pre_off[g];
@@ -304,7 +313,7 @@ __device__ DcCtx build_dc_ctx(std::uint32_t g, const std::int32_t* dc, std::uint
     c.cw = (c.gbw + 7) / 8;
     c.ch = (c.gbh + 7) / 8;
     c.count = static_cast<std::uint32_t>(fb_count[g]);
-    c.m=3*c.n+2;
+    c.m = 3 * c.n + 2;
     return c;
 }
 
@@ -332,28 +341,28 @@ __device__ void dc_put_items(const DcCtx& c, std::uint32_t a0, std::uint32_t a1,
     const std::uint32_t dc_end{min(a1, 1 + 2 * c.n)};
     if (k < dc_end) {
         for (; k < dc_end; ++k) {
-            const unsigned index=k-1, half=c.n/2;
-            const unsigned plane = index<c.n ? 0 : 1+(index-c.n)/half;
-            const int ch=CHANNEL_ORDER[plane];
-            const unsigned stride=ch==1?1:2;
-            const unsigned local=ch==1?index:(index-c.n)%half;
-            const unsigned gw=c.gbw/stride;
-            const unsigned bx=c.bx0+(local%gw)*stride, by=c.by0+local/gw;
-            const int dc=c.dc[ch*c.nblocks+by*c.bw+bx];
-            const auto decision=select_dc(c.dc,ch,c.nblocks,c.bw,bx,by,c.bx0,c.by0);
-            dc_put_signed(sink,c.dcd+decision.offset,c.dcb+decision.offset,dc-decision.prediction);
+            const unsigned index = k - 1, half = c.n / 2;
+            const unsigned plane = index < c.n ? 0 : 1 + (index - c.n) / half;
+            const int ch = CHANNEL_ORDER[plane];
+            const unsigned stride = ch == 1 ? 1 : 2;
+            const unsigned local = ch == 1 ? index : (index - c.n) % half;
+            const unsigned gw = c.gbw / stride;
+            const unsigned bx = c.bx0 + (local % gw) * stride, by = c.by0 + local / gw;
+            const int dc = c.dc[ch * c.nblocks + by * c.bw + bx];
+            const auto decision = select_dc(c.dc, ch, c.nblocks, c.bw, bx, by, c.bx0, c.by0);
+            dc_put_signed(sink, c.dcd + decision.offset, c.dcb + decision.offset,
+                          dc - decision.prediction);
         }
     }
     if (k == 1 + 2 * c.n && k < a1) {
         sink.put_blob(c.mid, c.mid_bits);
         ++k;
     }
-    for (;k<a1;++k){
-        const unsigned local=k-(2*c.n+2);
-        const unsigned block=(c.by0+local/c.gbw)*c.bw+c.bx0+local%c.gbw;
-        dc_put_signed(sink,c.amd,c.amb,c.qf[block]-1);
+    for (; k < a1; ++k) {
+        const unsigned local = k - (2 * c.n + 2);
+        const unsigned block = (c.by0 + local / c.gbw) * c.bw + c.bx0 + local % c.gbw;
+        dc_put_signed(sink, c.amd, c.amb, c.qf[block] - 1);
     }
-
 }
 
 struct RunBitCounter {
@@ -544,10 +553,11 @@ __global__ void dc_group_stats_kernel(const std::int32_t* dc_buf, const std::int
                                       const std::int8_t* ytob_map, std::size_t bw, std::size_t bh,
                                       std::size_t cmw, std::size_t xdg, std::size_t num_groups,
                                       std::uint32_t* histograms, std::uint32_t* row_counts) {
-    __shared__ unsigned int dc_sh[2*AC_HISTOGRAM_SIZE];
+    __shared__ unsigned int dc_sh[2 * AC_HISTOGRAM_SIZE];
     __shared__ unsigned int am_sh[AC_HISTOGRAM_SIZE];
     for (unsigned int i{threadIdx.x}; i < AC_HISTOGRAM_SIZE; i += blockDim.x) {
-        dc_sh[i] = 0; dc_sh[i+AC_HISTOGRAM_SIZE]=0;
+        dc_sh[i] = 0;
+        dc_sh[i + AC_HISTOGRAM_SIZE] = 0;
         am_sh[i] = 0;
     }
     __syncthreads();
@@ -565,10 +575,11 @@ __global__ void dc_group_stats_kernel(const std::int32_t* dc_buf, const std::int
             bool first_block{false};
             if (bx < bw) {
                 for (int c{0}; c < 3; ++c) {
-                    if(c!=1 && (bx&1)) continue;
+                    if (c != 1 && (bx & 1))
+                        continue;
                     const std::int32_t dc{dc_buf[static_cast<std::size_t>(c) * nblocks + block]};
-                    const auto decision=select_dc(dc_buf,c,nblocks,bw,bx,by,bx0,by0);
-                    count_signed_token(dc-decision.prediction,dc_sh+decision.offset);
+                    const auto decision = select_dc(dc_buf, c, nblocks, bw, bx, by, bx0, by0);
+                    count_signed_token(dc - decision.prediction, dc_sh + decision.offset);
                 }
                 const int side{acs == nullptr ? 8 : acs[block]};
                 first_block = side != ACS_COVERED;
@@ -584,9 +595,9 @@ __global__ void dc_group_stats_kernel(const std::int32_t* dc_buf, const std::int
     }
     const std::size_t ctx{blockIdx.y * COLOR_TILES_PER_DC_GROUP + threadIdx.x};
     __syncthreads();
-    flush_group_histogram(dc_sh, histograms + 2*g * AC_HISTOGRAM_SIZE);
-    flush_group_histogram(dc_sh+AC_HISTOGRAM_SIZE,histograms+(2*g+1)*AC_HISTOGRAM_SIZE);
-    flush_group_histogram(am_sh, histograms + (2*num_groups + g) * AC_HISTOGRAM_SIZE);
+    flush_group_histogram(dc_sh, histograms + 2 * g * AC_HISTOGRAM_SIZE);
+    flush_group_histogram(dc_sh + AC_HISTOGRAM_SIZE, histograms + (2 * g + 1) * AC_HISTOGRAM_SIZE);
+    flush_group_histogram(am_sh, histograms + (2 * num_groups + g) * AC_HISTOGRAM_SIZE);
 }
 
 // Item range [k_lo, k_hi) of group `c` owned by chunk `cb`.
@@ -832,8 +843,7 @@ __device__ void warp_for_each_coeff_token(const std::int16_t* block_coeffs,
     const std::uint32_t size{static_cast<std::uint32_t>(side * side)};
     const std::uint32_t l2{side == 16 ? 2u : (side == 32 ? 4u : 0u)};
     const std::uint16_t* const order{orders + coeff_order_offset(side, c)};
-    const std::uint32_t histo_off{
-        ac_zero_density_offset(bctx)};
+    const std::uint32_t histo_off{ac_zero_density_offset(bctx)};
     const unsigned int lanes_below{(1u << lane) - 1u};
     const auto load = [&](std::uint32_t k) -> std::int32_t {
         return k < size ? block_coeffs[covered_slot_offset(side, bw, __ldg(&order[k]))] : 0;
@@ -978,8 +988,9 @@ __global__ void __launch_bounds__(HISTOGRAM_LAUNCH[COMPILED_ARCH].threads)
         const std::uint32_t idx{base + lane};
         const std::uint32_t block{idx / 3};
         const int c{CHANNEL_ORDER[idx % 3]};
-        const int side{idx < total && (c==1 || !((block % bw32)&1)) ? 8 : ACS_COVERED};
-        int bctx=0; std::uint32_t nzeros{0};
+        const int side{idx < total && (c == 1 || !((block % bw32) & 1)) ? 8 : ACS_COVERED};
+        int bctx = 0;
+        std::uint32_t nzeros{0};
         std::uint32_t tokens{0};
         std::uint32_t raw_bits{0};
         if (side != ACS_COVERED) {
@@ -987,7 +998,8 @@ __global__ void __launch_bounds__(HISTOGRAM_LAUNCH[COMPILED_ARCH].threads)
             const std::uint32_t by{block / bw32};
             nzeros =
                 static_cast<std::uint32_t>(nz_exact[static_cast<std::size_t>(c) * nblocks + block]);
-            bctx=nzeros>>16;nzeros &= 65535;
+            bctx = nzeros >> 16;
+            nzeros &= 65535;
             std::uint32_t symbol{}, nbits{}, bits{}, context{};
             ac_count_token(side, bctx, ac_predicted_nzeros_dev(nz_grid, c, nblocks, bw, bx, by),
                            nzeros, symbol, nbits, bits, context);
@@ -1014,7 +1026,8 @@ __global__ void __launch_bounds__(HISTOGRAM_LAUNCH[COMPILED_ARCH].threads)
             std::uint32_t item_tokens{0};
             std::uint32_t item_raw_bits{0};
             warp_for_each_coeff_token(
-                ac + item_slot, orders, item_side, bw32, item_c, __shfl_sync(~0u,bctx,src), item_nzeros, lane,
+                ac + item_slot, orders, item_side, bw32, item_c, __shfl_sync(~0u, bctx, src),
+                item_nzeros, lane,
                 [&](bool active, std::uint32_t symbol, std::uint32_t nbits, std::uint32_t bits,
                     std::uint32_t context) {
                     count(active, symbol, nbits, bits, context);
@@ -1085,15 +1098,17 @@ __global__ void __launch_bounds__(HISTOGRAM_LAUNCH[COMPILED_ARCH].threads)
         const std::uint32_t idx{base + lane};
         const std::uint32_t block{idx / 3};
         const int c{CHANNEL_ORDER[idx % 3]};
-        const int side{idx < total && (c==1 || !((block % bw32)&1)) ? 8 : ACS_COVERED};
-        int bctx=0; std::uint32_t nzeros{0};
+        const int side{idx < total && (c == 1 || !((block % bw32) & 1)) ? 8 : ACS_COVERED};
+        int bctx = 0;
+        std::uint32_t nzeros{0};
         std::uint32_t raw_bits{0}, first_word{0};
         if (side != ACS_COVERED) {
             const std::uint32_t bx{block % bw32};
             const std::uint32_t by{block / bw32};
             nzeros =
                 static_cast<std::uint32_t>(nz_exact[static_cast<std::size_t>(c) * nblocks + block]);
-            bctx=nzeros>>16;nzeros &= 65535;
+            bctx = nzeros >> 16;
+            nzeros &= 65535;
             std::uint32_t symbol{}, nbits{}, bits{}, context{};
             ac_count_token(side, bctx, ac_predicted_nzeros_dev(nz_grid, c, nblocks, bw, bx, by),
                            nzeros, symbol, nbits, bits, context);
@@ -1120,7 +1135,8 @@ __global__ void __launch_bounds__(HISTOGRAM_LAUNCH[COMPILED_ARCH].threads)
             unsigned fill = __shfl_sync(~0u, raw_bits, src);
             unsigned words = 0;
             warp_for_each_coeff_token(
-                ac + item_slot, orders, item_side, bw32, item_c, __shfl_sync(~0u,bctx,src), item_nzeros, lane,
+                ac + item_slot, orders, item_side, bw32, item_c, __shfl_sync(~0u, bctx, src),
+                item_nzeros, lane,
                 [&](bool active, std::uint32_t symbol, std::uint32_t nbits, std::uint32_t bits,
                     std::uint32_t context) {
                     unsigned n = 0, v = 0;
@@ -1317,9 +1333,9 @@ __device__ void put_raw_bits(unsigned long long* raw, unsigned long long pos, st
 
 __device__ std::uint16_t token_entry(const std::uint8_t* context_map, std::uint32_t context,
                                      std::uint32_t symbol) {
-    return static_cast<std::uint16_t>((static_cast<std::uint32_t>(__ldg(&context_map[context]))
-                                       * bitstream::TOKEN_ROW_SIZE) +
-                                      symbol);
+    return static_cast<std::uint16_t>(
+        (static_cast<std::uint32_t>(__ldg(&context_map[context])) * bitstream::TOKEN_ROW_SIZE) +
+        symbol);
 }
 
 // Writes the tokens of a chunk at their layout positions, from their records.
@@ -1549,7 +1565,8 @@ __device__ void warp_argmin(std::int64_t& value, std::uint32_t& index) {
 
 // Warp per context: its token total and the mask of its non-zero bins, the
 // frame's alphabet and the histograms of the ac_initial_cluster map.
-__global__ void context_stats_kernel(const std::uint32_t* context_histograms, ClusterScratch s, const AcClustering* previous) {
+__global__ void context_stats_kernel(const std::uint32_t* context_histograms, ClusterScratch s,
+                                     const AcClustering* previous) {
     static_assert(AC_CONTEXT_ALPHABET == 64);
     const std::size_t context{(static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x) /
                               32};
@@ -1563,9 +1580,10 @@ __global__ void context_stats_kernel(const std::uint32_t* context_histograms, Cl
     const std::uint32_t total{warp_sum(lo + hi)};
     const std::uint64_t mask{static_cast<std::uint64_t>(__ballot_sync(~0u, lo != 0)) |
                              (static_cast<std::uint64_t>(__ballot_sync(~0u, hi != 0)) << 32)};
-    std::uint32_t* const initial{s.cluster_hist +
-                                 (previous ? previous->context_map[context] : ac_initial_cluster(static_cast<std::uint32_t>(context))) *
-                                     AC_CONTEXT_ALPHABET};
+    std::uint32_t* const initial{
+        s.cluster_hist + (previous ? previous->context_map[context]
+                                   : ac_initial_cluster(static_cast<std::uint32_t>(context))) *
+                             AC_CONTEXT_ALPHABET};
     if (lo != 0) {
         atomicAdd(&initial[lane], lo);
     }
@@ -1685,8 +1703,12 @@ __device__ void assign_contexts(const std::uint32_t* context_histograms, const C
         __syncwarp();
         std::int64_t value{cost(AcHistogramRef{bins, s.totals[context], s.masks[context]}, lane)};
         std::uint32_t index{lane};
-        const auto upper = cost(AcHistogramRef{bins, s.totals[context], s.masks[context]}, lane+32);
-        if (upper < value) { value=upper; index=lane+32; }
+        const auto upper =
+            cost(AcHistogramRef{bins, s.totals[context], s.masks[context]}, lane + 32);
+        if (upper < value) {
+            value = upper;
+            index = lane + 32;
+        }
         warp_argmin(value, index);
         if (lo != 0) {
             atomicAdd(&cluster_hist[index * AC_CONTEXT_ALPHABET + lane], lo);
@@ -1745,9 +1767,8 @@ __device__ void refill_empty_clusters(const std::uint32_t* context_histograms,
         const std::uint64_t empty{
             static_cast<std::uint64_t>(__ballot_sync(~0u, sh.total_log2[lane] < 0)) |
             (static_cast<std::uint64_t>(__ballot_sync(~0u, sh.total_log2[lane + 32] < 0)) << 32)};
-        const std::uint32_t num_nominees{
-            static_cast<std::uint32_t>(__popc(__ballot_sync(~0u, keys[0] != 0)) +
-                                       __popc(__ballot_sync(~0u, keys[1] != 0)))};
+        const std::uint32_t num_nominees{static_cast<std::uint32_t>(
+            __popc(__ballot_sync(~0u, keys[0] != 0)) + __popc(__ballot_sync(~0u, keys[1] != 0)))};
         const std::uint32_t num_moves{
             min(num_nominees, static_cast<std::uint32_t>(__popcll(static_cast<long long>(empty))))};
         for (std::uint32_t half{0}; half < 2; ++half) {
@@ -1791,7 +1812,7 @@ __device__ void refill_empty_clusters(const std::uint32_t* context_histograms,
 static_assert(AC_CLUSTER_LLOYD_ITERATIONS >= 1);
 
 __global__ void cluster_contexts_kernel(const std::uint32_t* context_histograms, ClusterScratch s,
-                                        AcClustering* out,int iterations) {
+                                        AcClustering* out, int iterations) {
     __shared__ ClusterShared sh;
     for (unsigned int i{threadIdx.x}; i <= AC_LOG2_TABLE_SIZE; i += blockDim.x) {
         sh.table[i] = AC_LOG2_TABLE[i];
@@ -1813,7 +1834,7 @@ __global__ void cluster_contexts_kernel(const std::uint32_t* context_histograms,
         }
         __syncthreads();
         cluster_log2(sh, alphabet);
-        if (it == iterations/2) {
+        if (it == iterations / 2) {
             refill_empty_clusters(context_histograms, s, sh, num_active, alphabet, barriers);
         }
         const bool last{it + 1 == iterations};
@@ -1870,8 +1891,7 @@ __global__ void cluster_contexts_kernel(const std::uint32_t* context_histograms,
             lo == 0 ? 0 : sh.rank[load_coherent(&s.assignment[load_coherent(&s.active[lo - 1])])]);
     }
     if (blockIdx.x == 0) {
-        const std::uint32_t* const clusters{s.cluster_hist +
-                                            iterations * CLUSTER_HISTOGRAM_WORDS};
+        const std::uint32_t* const clusters{s.cluster_hist + iterations * CLUSTER_HISTOGRAM_WORDS};
         for (std::uint32_t i{threadIdx.x}; i < CLUSTER_HISTOGRAM_WORDS; i += blockDim.x) {
             const std::size_t r{i / AC_CONTEXT_ALPHABET};
             out->histograms[i] =
@@ -2102,14 +2122,15 @@ std::size_t ac_cluster_scratch_bytes() {
 }
 
 bool ac_cluster_contexts(const std::uint32_t* context_histograms, std::uint8_t* scratch,
-                         AcClustering* clustering, cudaStream_t stream,bool warm) {
+                         AcClustering* clustering, cudaStream_t stream, bool warm) {
     ensure_constants();
     std::size_t wave{0};
     if (!one_wave_blocks(&cluster_contexts_kernel, CLUSTER_THREADS, 0, wave)) {
         return false;
     }
-    // Its blocks wait at grid barriers for all the others to start, and other frames' entropy coding holds
-    // SMs for milliseconds: a block for every SM would wait for them, a few find room at once.
+    // Its blocks wait at grid barriers for all the others to start, and other frames' entropy
+    // coding holds SMs for milliseconds: a block for every SM would wait for them, a few find room
+    // at once.
     wave = std::min(wave, CLUSTER_MAX_BLOCKS);
     ClusterScratch s{carve_cluster_scratch(scratch)};
     if (cudaMemsetAsync(s.refill_keys, 0, CLUSTER_ZEROED_BYTES, stream) != cudaSuccess) {
@@ -2117,9 +2138,10 @@ bool ac_cluster_contexts(const std::uint32_t* context_histograms, std::uint8_t* 
     }
     context_stats_kernel<<<static_cast<unsigned int>((NUM_CONTEXTS * 32 + CLUSTER_THREADS - 1) /
                                                      CLUSTER_THREADS),
-                           CLUSTER_THREADS, 0, stream>>>(context_histograms, s, warm ? clustering : nullptr);
-    int iterations=warm?2:AC_CLUSTER_LLOYD_ITERATIONS;
-    void* args[]{&context_histograms, &s, &clustering,&iterations};
+                           CLUSTER_THREADS, 0, stream>>>(context_histograms, s,
+                                                         warm ? clustering : nullptr);
+    int iterations = warm ? 2 : AC_CLUSTER_LLOYD_ITERATIONS;
+    void* args[]{&context_histograms, &s, &clustering, &iterations};
     return cudaLaunchCooperativeKernel(reinterpret_cast<void*>(&cluster_contexts_kernel),
                                        dim3{static_cast<unsigned int>(wave)}, dim3{CLUSTER_THREADS},
                                        args, 0, stream) == cudaSuccess &&

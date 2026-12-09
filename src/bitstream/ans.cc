@@ -274,8 +274,8 @@ const std::array<float, TABLE_SIZE + 1>& normalized_symbol_cost() {
     static const auto costs = [] {
         std::array<float, TABLE_SIZE + 1> result{};
         for (int count = 1; count <= TABLE_SIZE; ++count) {
-            result[count] = std::max(0.0f, static_cast<float>(ANS_LOG_TAB_SIZE) -
-                                           fast_log2(static_cast<float>(count)));
+            result[count] = std::max(
+                0.0f, static_cast<float>(ANS_LOG_TAB_SIZE) - fast_log2(static_cast<float>(count)));
         }
         return result;
     }();
@@ -288,8 +288,7 @@ float estimate_data_bits(const std::uint32_t* histogram, const Counts& counts,
     float sum{0.0f};
     for (std::int32_t i{0}; i < length; ++i) {
         if (histogram[i] > 0) {
-            sum += static_cast<float>(histogram[i]) *
-                   costs[counts[i]];
+            sum += static_cast<float>(histogram[i]) * costs[counts[i]];
         }
     }
     return sum;
@@ -306,8 +305,8 @@ float estimate_data_bits_flat(const std::uint32_t* histogram, std::int32_t lengt
 
 // Method 0 is the flat histogram, method m > 0 the counts at shift m - 1. A
 // shift whose normalization fails is skipped (libjxl aborts the encode).
-std::uint32_t best_method(const std::uint32_t* histogram, std::int32_t length,
-                          Counts& winner, Normalized& winner_norm) {
+std::uint32_t best_method(const std::uint32_t* histogram, std::int32_t length, Counts& winner,
+                          Normalized& winner_norm) {
     const auto targets{prepare_targets(histogram, length)};
     std::uint32_t method{0};
     float best_cost{static_cast<float>(ANS_LOG_TAB_SIZE + 2) +
@@ -318,8 +317,10 @@ std::uint32_t best_method(const std::uint32_t* histogram, std::int32_t length,
         if (norm.num_symbols == 1) {
             counts[norm.symbols[0]] = TABLE_SIZE;
         } else if (norm.num_symbols > 1 &&
-                   !rebalance_histogram<false>(targets.values.data(), targets.length, shift, norm.omit_pos, counts) &&
-                   !rebalance_histogram<true>(targets.values.data(), targets.length, shift, norm.omit_pos, counts)) {
+                   !rebalance_histogram<false>(targets.values.data(), targets.length, shift,
+                                               norm.omit_pos, counts) &&
+                   !rebalance_histogram<true>(targets.values.data(), targets.length, shift,
+                                              norm.omit_pos, counts)) {
             continue;
         }
         CountingBitWriter size{};

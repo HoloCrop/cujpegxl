@@ -103,9 +103,9 @@ void store(const Lane& lane, StreamQueue& queue) {
         pos += sizeof(head);
         fill = 64;
     }
-    queue.coded[lane.stream] = CodedStream{reinterpret_cast<const std::uint64_t*>(pos),
-                                          static_cast<std::size_t>(end - pos) / sizeof(head),
-                                          head, fill};
+    queue.coded[lane.stream] =
+        CodedStream{reinterpret_cast<const std::uint64_t*>(pos),
+                    static_cast<std::size_t>(end - pos) / sizeof(head), head, fill};
 }
 
 template <typename Step, typename Finish>
@@ -206,7 +206,9 @@ void code_token_streams(const TokenCode& code, StreamQueue& queue) {
             if (c.raw_bits != 0) {
                 lane.raw_pos -= c.raw_bits;
                 const auto raw{read_raw(lane.raw, lane.raw_pos, c.raw_bits)};
-                lane.out.prepend((static_cast<std::uint64_t>(raw) << shift) | (renormalize ? x & 0xffff : 0), c.raw_bits + shift);
+                lane.out.prepend(
+                    (static_cast<std::uint64_t>(raw) << shift) | (renormalize ? x & 0xffff : 0),
+                    c.raw_bits + shift);
             } else if (renormalize) {
                 lane.out.prepend(x & 0xffff, 16);
             }

@@ -134,30 +134,38 @@ std::size_t dc_group_count(std::size_t width, std::size_t height) {
 
 std::vector<std::uint8_t> build_dc_global(const QuantParams& qp) {
     BitWriter w{};
-    write_bool(w,false);write_bits(w,16,14522);write_bits(w,16,14522);write_bits(w,16,14522);
+    write_bool(w, false);
+    write_bits(w, 16, 14522);
+    write_bits(w, 16, 14522);
+    write_bits(w, 16, 14522);
     write_u32(w, GLOBAL_SCALE_ENC, qp.global_scale);
     write_u32(w, QUANT_DC_ENC, qp.quant_dc);  // Quantizer::Decode
-    write_bool(w,false);
-    constexpr U32Enc dc_dist{{Bits(4),BitsOffset(8,16),BitsOffset(16,272),BitsOffset(32,65808)}};
-    constexpr U32Enc quant_dist{{Bits(2),BitsOffset(3,4),BitsOffset(5,12),BitsOffset(8,44)}};
-    w.write(4,1);
-    for(int v:{-5})write_u32(w,dc_dist,v<0?(-2*v-1):2*v);
-    w.write(4,7);
-    for(int v:{-332,-324,-305,-230,-128,-39,53})write_u32(w,dc_dist,v<0?(-2*v-1):2*v);
-    w.write(4,0);
-    w.write(4,3);
-    for(int v:{4,5,6})write_u32(w,quant_dist,v-1);
-    constexpr uint8_t trained[]={CUJPEGXL_BLOCK_CONTEXTS};
-    uint8_t contexts[3*13*64];
-    for(unsigned i=0;i<sizeof(contexts);++i)contexts[i]=trained[(i/(13*64))*64+i%64];
-    detail::write_best_prefix_context_map(w,contexts,sizeof(contexts),15);
-    write_bool(w, false); // independent YCbCr planes at DC
+    write_bool(w, false);
+    constexpr U32Enc dc_dist{
+        {Bits(4), BitsOffset(8, 16), BitsOffset(16, 272), BitsOffset(32, 65808)}};
+    constexpr U32Enc quant_dist{{Bits(2), BitsOffset(3, 4), BitsOffset(5, 12), BitsOffset(8, 44)}};
+    w.write(4, 1);
+    for (int v : {-5})
+        write_u32(w, dc_dist, v < 0 ? (-2 * v - 1) : 2 * v);
+    w.write(4, 7);
+    for (int v : {-332, -324, -305, -230, -128, -39, 53})
+        write_u32(w, dc_dist, v < 0 ? (-2 * v - 1) : 2 * v);
+    w.write(4, 0);
+    w.write(4, 3);
+    for (int v : {4, 5, 6})
+        write_u32(w, quant_dist, v - 1);
+    constexpr uint8_t trained[] = {CUJPEGXL_BLOCK_CONTEXTS};
+    uint8_t contexts[3 * 13 * 64];
+    for (unsigned i = 0; i < sizeof(contexts); ++i)
+        contexts[i] = trained[(i / (13 * 64)) * 64 + i % 64];
+    detail::write_best_prefix_context_map(w, contexts, sizeof(contexts), 15);
+    write_bool(w, false);  // independent YCbCr planes at DC
     write_bits(w, 2, 0);
     write_bits(w, 16, 0);
     write_bits(w, 16, 0);
     write_bits(w, 8, 128);
     write_bits(w, 8, 128);
-    write_bool(w, false);                     // modular global has_tree = 0
+    write_bool(w, false);  // modular global has_tree = 0
     w.zero_pad_to_byte();
     return w.bytes();
 }

@@ -2,8 +2,8 @@
 #include <ATen/ATen.h>
 #include <c10/cuda/CUDAGuard.h>
 #include <c10/cuda/CUDAStream.h>
-#include <torch/csrc/utils/pybind.h>
 #include <pybind11/stl.h>
+#include <torch/csrc/utils/pybind.h>
 
 #include <cstdint>
 #include <memory>
@@ -40,8 +40,9 @@ public:
         check(cujpegxl_max_output_size(&config_, &capacity));
         slots_.resize(depth);
         for (Slot& slot : slots_) {
-            slot.storage = at::empty({static_cast<int64_t>(capacity)},
-                                     at::TensorOptions().dtype(at::kByte).device(at::kCPU).pinned_memory(true));
+            slot.storage = at::empty(
+                {static_cast<int64_t>(capacity)},
+                at::TensorOptions().dtype(at::kByte).device(at::kCPU).pinned_memory(true));
             slot.output = {slot.storage.data_ptr<uint8_t>(), 0, capacity};
         }
     }
@@ -105,10 +106,10 @@ private:
         TORCH_CHECK(image.device() == device_ && image.scalar_type() == at::kByte,
                     "expected a uint8 tensor on ", device_);
         TORCH_CHECK(image.dim() == 3 && image.size(0) == config_.height &&
-                    image.size(1) == config_.width && image.size(2) == 3,
+                        image.size(1) == config_.width && image.size(2) == 3,
                     "expected HWC RGB at the configured height and width");
         TORCH_CHECK(image.stride(2) == 1 && image.stride(1) == 3 &&
-                    image.stride(0) >= static_cast<int64_t>(config_.width) * 3,
+                        image.stride(0) >= static_cast<int64_t>(config_.width) * 3,
                     "expected packed RGB pixels with a positive row pitch");
     }
 
@@ -145,24 +146,28 @@ private:
 
     py::list enqueue(const std::vector<at::Tensor>& images) {
         TORCH_CHECK(handle_, "encoder failed and must be recreated");
-        for (const auto& image : images) validate(image);
+        for (const auto& image : images)
+            validate(image);
         py::list files;
         for (const auto& image : images) {
-            if (pending_ == slots_.size()) files.append(receive());
+            if (pending_ == slots_.size())
+                files.append(receive());
             submit(image);
         }
         return files;
     }
 
     void drain(py::list& files) {
-        while (pending_ > 0) files.append(receive());
+        while (pending_ > 0)
+            files.append(receive());
     }
 
     cujpegxl_config config_;
     c10::Device device_;
     std::mutex mutex_;
     std::vector<Slot> slots_;
-    std::unique_ptr<cujpegxl_encoder, decltype(&cujpegxl_encoder_destroy)> handle_{nullptr, cujpegxl_encoder_destroy};
+    std::unique_ptr<cujpegxl_encoder, decltype(&cujpegxl_encoder_destroy)> handle_{
+        nullptr, cujpegxl_encoder_destroy};
     size_t oldest_{0};
     size_t pending_{0};
 };
@@ -173,15 +178,18 @@ void register_decoder(py::module_&);
 PYBIND11_MODULE(TORCH_EXTENSION_NAME, module, py::mod_gil_not_used()) {
     register_decoder(module);
     py::class_<Encoder>(module, "Encoder")
-        .def(py::init<uint32_t, uint32_t, float, c10::DeviceIndex, uint32_t>(),
-             py::arg("width"), py::arg("height"), py::arg("distance"),
-             py::arg("device_index") = 0, py::arg("pipeline_depth") = 3)
+        .def(py::init<uint32_t, uint32_t, float, c10::DeviceIndex, uint32_t>(), py::arg("width"),
+             py::arg("height"), py::arg("distance"), py::arg("device_index") = 0,
+             py::arg("pipeline_depth") = 3)
         .def("encode", &Encoder::encode, py::arg("image"))
         .def("encode_batch", &Encoder::encode_batch, py::arg("images"))
-        .def("encode_batch", [](Encoder& self, const at::Tensor& batch) {
-            TORCH_CHECK(batch.dim() == 4, "expected NHWC RGB batch");
-            return self.encode_batch(batch.unbind(0));
-        }, py::arg("images"))
+        .def(
+            "encode_batch",
+            [](Encoder& self, const at::Tensor& batch) {
+                TORCH_CHECK(batch.dim() == 4, "expected NHWC RGB batch");
+                return self.encode_batch(batch.unbind(0));
+            },
+            py::arg("images"))
         .def("push", &Encoder::push, py::arg("images"))
         .def("_receive", &Encoder::receive_one)
         .def("flush", &Encoder::flush);
