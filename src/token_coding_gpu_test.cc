@@ -222,7 +222,7 @@ TEST(TokenCoding, AnsWithEmptyTinyAndWholeChunkStreams) {
     std::vector<std::vector<Token>> tokens{random_tokens(11, 12, 2000)};
     tokens[3].clear();
     tokens[5].resize(1);
-    // Streams of whole chunks of the coder's warps: 256 tokens each
+    // Streams of whole chunks of the coder's warps: 128 tokens each
     tokens[7].resize(std::min<std::size_t>(tokens[7].size(), 256));
     tokens.push_back(random_tokens(12, 1, 0)[0]);
     for (std::uint32_t k{0}; k < 512; ++k) {
