@@ -403,8 +403,6 @@ cc_test(
         ":coeff_order_reference",
         ":entropy",
         ":entropy_roundtrip",
-        ":vardct_layout",
-        "//tools/bitstream:vardct_frame",
         "@googletest//:gtest_main",
     ],
 )
