@@ -195,8 +195,9 @@ int main(int argc, char** argv) {
         device_alloc<std::uint32_t>(AC_NUM_CONTEXTS * AC_CONTEXT_ALPHABET)};
     std::uint8_t* d_cluster_scratch{device_alloc<std::uint8_t>(ac_cluster_scratch_bytes())};
     AcClustering* d_clustering{device_alloc<AcClustering>(1)};
-    std::uint32_t* d_dc_hist{device_alloc<std::uint32_t>(2 * num_dc * AC_HISTOGRAM_SIZE)};
-    std::uint32_t* d_am_hist{d_dc_hist + num_dc * AC_HISTOGRAM_SIZE};
+    // As the frame encoder sizes them: two DC histogram spans a group, then the AcMetadata span
+    std::uint32_t* d_dc_hist{device_alloc<std::uint32_t>(3 * num_dc * AC_HISTOGRAM_SIZE)};
+    std::uint32_t* d_am_hist{d_dc_hist + 2 * num_dc * AC_HISTOGRAM_SIZE};
 
     std::uint8_t* d_stats_scratch{
         device_alloc<std::uint8_t>(dc_group_stats_scratch_bytes(width, height))};
@@ -214,8 +215,10 @@ int main(int argc, char** argv) {
     std::uint16_t* d_entries{device_alloc<std::uint16_t>(ac_max_tokens(width, height))};
     std::uint64_t* d_raw{device_alloc<std::uint64_t>(ac_max_raw_words(width, height))};
     std::uint32_t* d_counters{device_alloc<std::uint32_t>(ac_counter_words(width, height))};
-    std::uint8_t* d_dc_depth{device_alloc<std::uint8_t>(num_dc * bitstream::HISTOGRAM_STRIDE)};
-    std::uint16_t* d_dc_bits{device_alloc<std::uint16_t>(num_dc * bitstream::HISTOGRAM_STRIDE)};
+    std::uint8_t* d_dc_depth{device_alloc<std::uint8_t>(2 * num_dc * bitstream::HISTOGRAM_STRIDE)};
+    std::uint16_t* d_dc_bits{device_alloc<std::uint16_t>(2 * num_dc * bitstream::HISTOGRAM_STRIDE)};
+    // The two fixed headers, then eight DC code fragments a group
+    DcPrefixFragment* d_fragments{device_alloc<DcPrefixFragment>(2 + 8 * num_dc)};
     std::uint8_t* d_am_depth{device_alloc<std::uint8_t>(num_dc * bitstream::HISTOGRAM_STRIDE)};
     std::uint16_t* d_am_bits{device_alloc<std::uint16_t>(num_dc * bitstream::HISTOGRAM_STRIDE)};
     std::uint8_t* d_pre{device_alloc<std::uint8_t>(num_dc * DC_BLOB_STRIDE)};
@@ -322,9 +325,11 @@ int main(int argc, char** argv) {
                            d_dc_hist, d_fb_pos, d_fbc, nullptr);
         });
         timed(s_dcb, record, [&] {
-            build_dc_group_blobs_device(width, height, d_dc_hist, d_am_hist, d_fbc, d_dc_depth,
-                                        d_dc_bits, d_am_depth, d_am_bits, d_pre, d_pre_off,
-                                        d_pre_bits, d_mid, d_mid_off, d_mid_bits, nullptr);
+            // The fixed headers are rewritten every frame, as on the encoder's first
+            build_dc_group_blobs_device(width, height, d_fragments, true, d_qf, d_dc_hist,
+                                        d_am_hist, d_fbc, d_dc_depth, d_dc_bits, d_am_depth,
+                                        d_am_bits, d_pre, d_pre_off, d_pre_bits, d_mid, d_mid_off,
+                                        d_mid_bits, nullptr);
         });
         std::vector<std::uint8_t> dc_global;
         timed(s_dcg, record, [&] {
