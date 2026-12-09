@@ -11,6 +11,7 @@
 // libjxl's default for 8-bit sRGB content.
 
 #include <cstddef>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -24,9 +25,12 @@
 #include "lib/jxl/chroma_from_luma.h"
 #include "lib/jxl/coeff_order_fwd.h"
 #include "lib/jxl/color_encoding_internal.h"
+#include "lib/jxl/dec_bit_reader.h"
 #include "lib/jxl/enc_transforms.h"
 #include "lib/jxl/enc_xyb.h"
+#include "lib/jxl/entropy_coder.h"
 #include "lib/jxl/image.h"
+#include "lib/jxl/quantizer.h"
 #include "lib/jxl/quant_weights.h"
 #include "src/dump_io.h"
 
@@ -216,11 +220,56 @@ int run_quantmatrix(std::size_t block_dim, const char* out_path) {
     return write_planar(out_path, weights) ? 0 : 1;
 }
 
+bool read_bytes(const char* path, std::vector<std::uint8_t>* out) {
+    std::FILE* file{std::fopen(path, "rb")};
+    if (file == nullptr) {
+        std::fprintf(stderr, "oracle: cannot read %s\n", path);
+        return false;
+    }
+    out->clear();
+    std::uint8_t chunk[4096];
+    std::size_t got{0};
+    while ((got = std::fread(chunk, 1, sizeof(chunk), file)) > 0) {
+        out->insert(out->end(), chunk, chunk + got);
+    }
+    std::fclose(file);
+    return true;
+}
+
+// Parses a VarDCT DcGlobal section the way the decoder does (DequantMatrices DC,
+// Quantizer, BlockCtxMap, ColorCorrelation) and keeps its ColorCorrelation.
+bool decode_dc_global_cfl(const char* dc_global_path, jxl::ColorCorrelation* cc) {
+    std::vector<std::uint8_t> dc_global{};
+    if (!read_bytes(dc_global_path, &dc_global)) {
+        return false;
+    }
+    JxlMemoryManager memory_manager{nullptr, &oracle_alloc, &oracle_free};
+    jxl::DequantMatrices dm{};
+    jxl::Quantizer quantizer{dm};
+    jxl::BlockCtxMap block_ctx_map{};
+    jxl::BitReader reader{jxl::Bytes(dc_global.data(), dc_global.size())};
+    const bool decoded{dm.DecodeDC(&reader) && quantizer.Decode(&reader) &&
+                       jxl::DecodeBlockCtxMap(&memory_manager, &reader, &block_ctx_map) &&
+                       cc->DecodeDC(&reader)};
+    const bool in_bounds{reader.AllReadsWithinBounds()};
+    const bool closed{static_cast<bool>(reader.Close())};
+    if (!decoded || !in_bounds || !closed) {
+        std::fprintf(stderr, "oracle: cannot decode DcGlobal from %s\n", dc_global_path);
+        return false;
+    }
+    return true;
+}
+
 // Writes libjxl's ColorCorrelation YtoX/YtoB ratios for every signed-int8 map
 // value as float32: 256 YtoX ratios (map -128..127) followed by 256 YtoB, for
-// the encoder's cfl_ytox_ratio / cfl_ytob_ratio to diff against.
-int run_cfl(const char* out_path) {
+// the encoder's cfl_ytox_ratio / cfl_ytob_ratio to diff against. The
+// ColorCorrelation is libjxl's default, or, given `dc_global_path`, the one a
+// decoder reads from that DcGlobal section.
+int run_cfl(const char* out_path, const char* dc_global_path) {
     jxl::ColorCorrelation cc{};
+    if (dc_global_path != nullptr && !decode_dc_global_cfl(dc_global_path, &cc)) {
+        return 1;
+    }
     std::vector<float> ratios{};
     ratios.reserve(512);
     for (int m{-128}; m <= 127; ++m) {
@@ -273,8 +322,8 @@ int main(int argc, char** argv) {
         }
         return run_coefforder(parse_dim(argv[2]), argv[3]);
     }
-    if (argc == 3 && std::strcmp(argv[1], "cfl") == 0) {
-        return run_cfl(argv[2]);
+    if ((argc == 3 || argc == 4) && std::strcmp(argv[1], "cfl") == 0) {
+        return run_cfl(argv[2], argc == 4 ? argv[3] : nullptr);
     }
     if (argc == 4 && std::strcmp(argv[1], "quantmatrix") == 0) {
         return run_quantmatrix(parse_dim(argv[2]), argv[3]);
@@ -285,7 +334,7 @@ int main(int argc, char** argv) {
                  "       %s dctn <block_dim> <width> <height> <in_xyb_f32> <out_coeff_f32>\n"
                  "       %s dcfromllf <block_dim> <in_coeff_f32> <out_dc_f32>\n"
                  "       %s coefforder <block_dim> <out_order_u32>\n"
-                 "       %s cfl <out_ratios_f32>\n"
+                 "       %s cfl <out_ratios_f32> [<dc_global>]\n"
                  "       %s quantmatrix <block_dim> <out_weights_f32>\n",
                  argv[0], argv[0], argv[0], argv[0], argv[0], argv[0]);
     return 2;

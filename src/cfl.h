@@ -27,7 +27,7 @@ namespace cujpegxl {
 inline constexpr int CFL_COLOR_FACTOR = 84;                        // libjxl kDefaultColorFactor
 inline constexpr float CFL_COLOR_SCALE = 1.0f / CFL_COLOR_FACTOR;  // libjxl color_scale_
 inline constexpr float CFL_BASE_X = 0.0f;                          // base_correlation_x
-inline constexpr float CFL_BASE_B = 0.0f;  // base_correlation_b (kYToBRatio)
+inline constexpr float CFL_BASE_B = 0.0f;  // base_correlation_b, signalled in DcGlobal
 inline constexpr int CFL_MAP_MIN = -128;   // ImageSB (signed int8) range
 inline constexpr int CFL_MAP_MAX = 127;
 
@@ -45,9 +45,9 @@ CUJPEGXL_CFL_HD inline int cfl_clamp_map(int m) {
 }
 
 // Quantizes a correlation factor (delta over the channel's base) to a signed map
-// value: m = round(delta * color_factor), clamped to the int8 range. ytox uses
-// base 0, ytob base 1, so the estimator passes the regression slope and the
-// slope-minus-one respectively.
+// value: m = round(delta * color_factor), clamped to the int8 range. Both bases
+// are 0 (DcGlobal signals them instead of libjxl's default kYToBRatio = 1), so
+// the estimator passes the regression slopes.
 CUJPEGXL_CFL_HD inline int cfl_quantize_factor(float delta_over_base) {
     return cfl_clamp_map(round_to_int(delta_over_base * CFL_COLOR_FACTOR));
 }

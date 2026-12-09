@@ -221,6 +221,7 @@ cc_binary(
     deps = [
         ":cfl",
         ":dump_io",
+        "//src/bitstream:frame_assembly",
     ],
 )
 
