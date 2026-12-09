@@ -6,6 +6,7 @@
 
 #include "token_coding.h"
 
+#include <algorithm>
 #include <cstdint>
 #include <random>
 #include <vector>
@@ -15,6 +16,7 @@
 
 #include "src/ac_clustering.h"
 #include "src/ac_context.h"
+#include "src/bitstream/ans.h"
 #include "src/bitstream/frame_assembly.h"
 #include "src/bitstream/hybrid_uint.h"
 #include "src/bitstream/token_stream.h"
@@ -125,7 +127,8 @@ std::vector<std::uint8_t> code_on_device(const TokenCode& code, const Streams& s
     const DeviceTokenCode device_code{
         code.use_prefix_code, static_cast<const bitstream::AnsEntryCode*>(allocations[0]),
         static_cast<const std::uint16_t*>(allocations[1]),
-        static_cast<const bitstream::PrefixEntryCode*>(allocations[2])};
+        static_cast<const bitstream::PrefixEntryCode*>(allocations[2]),
+        static_cast<std::uint32_t>(code.reverse_map.size() / bitstream::ANS_TAB_SIZE)};
     const DeviceTokenStreams streams{static_cast<const std::uint16_t*>(allocations[3]),
                                      static_cast<const std::uint64_t*>(allocations[4]),
                                      static_cast<const std::uint32_t*>(allocations[5]),
@@ -158,7 +161,11 @@ std::vector<std::uint8_t> code_on_device(const TokenCode& code, const Streams& s
     return placed;
 }
 
-void check_streams(const std::vector<std::vector<Token>>& tokens, bool expect_prefix) {
+// `scramble` shuffles each cluster's reverse map: its runs then overflow the coder's shared
+// memory, which falls back to the map itself. The streams no longer decode, but must still
+// match the reference.
+void check_streams(const std::vector<std::vector<Token>>& tokens, bool expect_prefix,
+                   bool scramble = false) {
     const Streams s{prepare(tokens)};
     TokenCode code{};
     const CoeffOrders natural{};
@@ -170,6 +177,12 @@ void check_streams(const std::vector<std::vector<Token>>& tokens, bool expect_pr
     }
     builder.finish();
     ASSERT_EQ(code.use_prefix_code, expect_prefix);
+    if (scramble) {
+        std::mt19937 rng{5};
+        for (auto c{code.reverse_map.begin()}; c != code.reverse_map.end(); c += bitstream::ANS_TAB_SIZE) {
+            std::shuffle(c, c + bitstream::ANS_TAB_SIZE, rng);
+        }
+    }
 
     std::vector<std::uint8_t> expected{};
     for (const TokenStream& stream : s.streams) {
@@ -198,6 +211,10 @@ std::vector<std::vector<Token>> random_tokens(std::uint32_t seed, std::size_t nu
 
 TEST(TokenCoding, AnsStreamsMatchReference) {
     check_streams(random_tokens(7, 40, 3000), false);
+}
+
+TEST(TokenCoding, AnsStreamsWithoutRunsMatchReference) {
+    check_streams(random_tokens(9, 12, 2000), false, true);
 }
 
 TEST(TokenCoding, AnsWithEmptyTinyAndWholeChunkStreams) {

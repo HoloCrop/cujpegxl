@@ -742,7 +742,8 @@ EncodeResult FrameCodeWriter::write(Slot& slot) {
     ArenaCarver carver{reinterpret_cast<std::uintptr_t>(slot.coding.data())};
     const auto [ans, reverse_map, prefix, ends, words, coded, sizes, ac_bytes] =
         carve(carver, num_entries, code.reverse_map.size(), used);
-    const DeviceTokenCode device_code{code.use_prefix_code, ans, reverse_map, prefix};
+    const DeviceTokenCode device_code{code.use_prefix_code, ans, reverse_map, prefix,
+                                      static_cast<std::uint32_t>(code.reverse_map.size() / ANS_TAB_SIZE)};
     const DeviceTokenStreams device_streams{reinterpret_cast<const std::uint16_t*>(slot.device.body),
                                             reinterpret_cast<const std::uint64_t*>(slot.raw_gpu.data()),
                                             slot.device.layout, static_cast<std::uint32_t>(num_ac)};
