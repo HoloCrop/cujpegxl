@@ -158,8 +158,9 @@ static_assert(WINDOWS_PER_CLUSTER == BUILDERS, "a worker thread maps a window");
 __device__ void sync_builders() {
     asm volatile("bar.sync 1, %0;" ::"r"(BUILDERS) : "memory");
 }
-static_assert(2 * ANS_TAB_SIZE <= 1u << DIFFERENCE_BITS && LISTED < 1u << (32 - WINDOW_SPLIT_SHIFT) &&
-                  NO_SPLIT < LISTED && LISTED_CAPACITY < 1u << WINDOW_SPLIT_SHIFT,
+static_assert(2 * ANS_TAB_SIZE <= 1u << DIFFERENCE_BITS &&
+                  LISTED < 1u << (32 - WINDOW_SPLIT_SHIFT) && NO_SPLIT < LISTED &&
+                  LISTED_CAPACITY < 1u << WINDOW_SPLIT_SHIFT,
               "a window's word");
 
 // The workers map the clusters' windows, one each, and copy out the differences of windows of
@@ -277,9 +278,9 @@ __device__ Chunk<Code> read_chunk(const DeviceTokenCode& code, const std::uint16
 #pragma unroll
     for (std::uint32_t k{0}; k < TOKENS_PER_LANE; ++k) {
         const std::uint32_t j{lane * TOKENS_PER_LANE + k};
-        chunk.codes[k] = j < chunk.count
-                             ? entry_code(code, entries[chunk.base + j], static_cast<Code*>(nullptr))
-                             : Code{};
+        chunk.codes[k] =
+            j < chunk.count ? entry_code(code, entries[chunk.base + j], static_cast<Code*>(nullptr))
+                            : Code{};
         lane_raw_bits += chunk.codes[k].raw_bits;
     }
     // The chunk's raw bits end where the next chunk's begin.
@@ -334,7 +335,8 @@ __global__ void code_streams_kernel(DeviceTokenCode code, DeviceTokenStreams str
                                     const std::size_t* slot_end, std::uint64_t* slot_words,
                                     DeviceCodedStream* coded, bool use_windows) {
     // Raw storage: the entry codes' member initializers rule out a __shared__ array of them.
-    __shared__ alignas(StreamScratch) unsigned char storage[STREAMS_PER_BLOCK * sizeof(StreamScratch)];
+    __shared__ alignas(
+        StreamScratch) unsigned char storage[STREAMS_PER_BLOCK * sizeof(StreamScratch)];
     __shared__ bool have_windows;
     // The windows, then the listed windows' differences, as window_bytes() sizes them
     extern __shared__ uint4 run_storage[];
@@ -450,8 +452,8 @@ __global__ void code_streams_kernel(DeviceTokenCode code, DeviceTokenStreams str
                 values[k] = (std::uint64_t{chunk.raw_values[k]} << shift) | (r & 0xffffu);
                 lengths[k] = chunk.codes[k].raw_bits + shift;
             } else {
-                values[k] =
-                    (std::uint64_t{chunk.raw_values[k]} << chunk.codes[k].depth) | chunk.codes[k].bits;
+                values[k] = (std::uint64_t{chunk.raw_values[k]} << chunk.codes[k].depth) |
+                            chunk.codes[k].bits;
                 lengths[k] = chunk.codes[k].raw_bits + chunk.codes[k].depth;
             }
             lane_bits += lengths[k];

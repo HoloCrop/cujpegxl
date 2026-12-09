@@ -84,7 +84,7 @@ std::size_t ac_cluster_scratch_bytes();
 // of a thread block per multiprocessor, which the device must support.
 // Deterministic.
 bool ac_cluster_contexts(const std::uint32_t* context_histograms, std::uint8_t* scratch,
-                         AcClustering* clustering, cudaStream_t stream, bool warm=false);
+                         AcClustering* clustering, cudaStream_t stream, bool warm = false);
 
 // Upper bounds of a frame's AC tokens and of the 64-bit words of their raw bits
 // in the ac_token_layout.

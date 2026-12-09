@@ -30,8 +30,8 @@
 #include "lib/jxl/enc_xyb.h"
 #include "lib/jxl/entropy_coder.h"
 #include "lib/jxl/image.h"
-#include "lib/jxl/quantizer.h"
 #include "lib/jxl/quant_weights.h"
+#include "lib/jxl/quantizer.h"
 #include "src/dump_io.h"
 
 namespace {
