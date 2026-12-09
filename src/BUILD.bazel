@@ -520,7 +520,7 @@ cuda_library(
     hdrs = ["dc_entropy_roundtrip.h"],
     deps = [
         ":entropy",
-        "//tools/bitstream:vardct_frame",
+        ":prefix_build",
     ],
 )
 
