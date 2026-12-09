@@ -108,29 +108,30 @@ __device__ void or_bits(std::uint64_t* words, std::uint32_t position, std::uint6
 // alias bucket. Each block keeps every cluster's map in shared memory, where lane 0's lookups wait
 // a fraction as long as in L2, as a word for each window of RUN_WINDOW slots: the difference from
 // a slot to its table slot in the run the window begins in, and if one more run begins in the
-// window, where and its difference. A window with more runs has its own list of them, with a run
-// beginning after the window to end it: a run is its first slot (top 16 bits) and its difference
-// (low 16 bits).
+// window, where (WINDOW_SPLIT_SHIFT up; NO_SPLIT if none) and its difference. A window of more runs
+// is LISTED: its word indexes a copy of the window's differences, one for each slot. Differences
+// are stored plus DIFFERENCE_BIAS, which the lookup takes off as it adds.
 constexpr std::uint32_t RUN_WINDOW{32};
 constexpr std::uint32_t WINDOWS_PER_CLUSTER{ANS_TAB_SIZE / RUN_WINDOW};
 constexpr std::uint32_t RUN_MAX_CLUSTERS{64};
-// Camera frames have some 300 windows of more than two runs, with some 1500 runs among them. A
-// block falls back to the reverse map in L2 if its frame's lists would overflow this.
-constexpr std::uint32_t RUN_LIST_CAPACITY{4096};
-constexpr std::uint32_t WINDOW_LISTED{1u << 31};
+// Camera frames have some 300 windows of more than two runs. A block falls back to the reverse map
+// in L2 if its frame has more than this.
+constexpr std::uint32_t LISTED_CAPACITY{384};
 constexpr std::uint32_t DIFFERENCE_BITS{13};
 constexpr std::uint32_t DIFFERENCE_MASK{(1u << DIFFERENCE_BITS) - 1};
+constexpr std::uint32_t DIFFERENCE_BIAS{ANS_TAB_SIZE};
+constexpr std::uint32_t WINDOW_SPLIT_SHIFT{2 * DIFFERENCE_BITS};
+constexpr std::uint32_t NO_SPLIT{RUN_WINDOW};
+constexpr std::uint32_t LISTED{63};
 static_assert(WINDOWS_PER_CLUSTER == 32 * WARPS_PER_BLOCK, "a thread maps a window");
-static_assert(RUN_WINDOW == 32 && ANS_TAB_SIZE <= 1u << (DIFFERENCE_BITS - 1), "a window's word");
+static_assert(2 * ANS_TAB_SIZE <= 1u << DIFFERENCE_BITS && LISTED < 1u << (32 - WINDOW_SPLIT_SHIFT) &&
+                  NO_SPLIT < LISTED && LISTED_CAPACITY < 1u << WINDOW_SPLIT_SHIFT,
+              "a window's word");
 
-__device__ std::int32_t sign_extend_difference(std::uint32_t bits) {
-    return static_cast<std::int32_t>(bits << (32 - DIFFERENCE_BITS)) >> (32 - DIFFERENCE_BITS);
-}
-
-// The block's threads map the clusters' windows, one each, and list the runs of windows with
-// more than two, one after another. False if the lists would overflow RUN_LIST_CAPACITY.
+// The block's threads map the clusters' windows, one each, and copy out the differences of
+// windows of more than two runs. False if there are more of those than LISTED_CAPACITY.
 __device__ bool build_windows(const DeviceTokenCode& code, std::uint32_t* windows,
-                              std::uint32_t* lists) {
+                              std::uint16_t* listed) {
     __shared__ std::uint32_t warp_totals[WARPS_PER_BLOCK];
     const std::uint32_t warp{threadIdx.x / 32};
     const std::uint32_t lane{threadIdx.x % 32};
@@ -150,13 +151,11 @@ __device__ bool build_windows(const DeviceTokenCode& code, std::uint32_t* window
             starts |= slots[k] != slots[k - 1] + 1 ? 1u << k : 0u;
         }
         const auto difference{[&](std::uint32_t k) {
-            return (static_cast<std::uint32_t>(slots[k]) - (first + k)) & DIFFERENCE_MASK;
+            return static_cast<std::uint32_t>(slots[k]) + DIFFERENCE_BIAS - (first + k);
         }};
-        const auto num_starts{static_cast<std::uint32_t>(__popc(starts))};
-        // The window's runs and the one that ends them
-        const std::uint32_t listed{num_starts > 1 ? num_starts + 2 : 0};
+        const bool is_listed{__popc(starts) > 1};
         std::uint32_t warp_total;
-        const std::uint32_t in_warp{warp_exclusive_sum(listed, lane, warp_total)};
+        const std::uint32_t in_warp{warp_exclusive_sum(is_listed ? 1u : 0u, lane, warp_total)};
         if (lane == 0) {
             warp_totals[warp] = warp_total;
         }
@@ -168,24 +167,21 @@ __device__ bool build_windows(const DeviceTokenCode& code, std::uint32_t* window
             total += warp_totals[w];
         }
         __syncthreads();
-        if (used + total > RUN_LIST_CAPACITY) {
+        if (used + total > LISTED_CAPACITY) {
             return false;
         }
         std::uint32_t& window{windows[c * WINDOWS_PER_CLUSTER + threadIdx.x]};
-        if (listed != 0) {
-            window = WINDOW_LISTED | at;
-            lists[at++] = (first << 16) | difference(0);
-            for (std::uint32_t left{starts}; left != 0; left &= left - 1) {
-                const auto k{static_cast<std::uint32_t>(__ffs(left)) - 1};
-                lists[at++] = ((first + k) << 16) | difference(k);
+        if (is_listed) {
+            window = (LISTED << WINDOW_SPLIT_SHIFT) | at;
+#pragma unroll
+            for (std::uint32_t k{0}; k < RUN_WINDOW; ++k) {
+                listed[at * RUN_WINDOW + k] = static_cast<std::uint16_t>(difference(k));
             }
-            lists[at] = (first + RUN_WINDOW) << 16;
-        } else if (starts != 0) {
-            const auto split{static_cast<std::uint32_t>(__ffs(starts)) - 1};
-            window = (split << (2 * DIFFERENCE_BITS)) | (difference(split) << DIFFERENCE_BITS) |
-                     difference(0);
         } else {
-            window = difference(0);
+            const std::uint32_t split{starts != 0 ? static_cast<std::uint32_t>(__ffs(starts)) - 1
+                                                  : NO_SPLIT};
+            window = (split << WINDOW_SPLIT_SHIFT) |
+                     (difference(split % RUN_WINDOW) << DIFFERENCE_BITS) | difference(0);
         }
         used += total;
     }
@@ -193,33 +189,37 @@ __device__ bool build_windows(const DeviceTokenCode& code, std::uint32_t* window
     return true;
 }
 
-// The table slot of `slot` (a cluster's first slot and the symbol's).
-__device__ std::uint32_t window_slot(const std::uint32_t* windows, const std::uint32_t* lists,
-                                     std::uint32_t slot) {
-    const std::uint32_t g{slot % ANS_TAB_SIZE};
-    const std::uint32_t window{windows[slot / RUN_WINDOW]};
-    std::int32_t difference;
-    if ((window & WINDOW_LISTED) == 0) {
-        const std::uint32_t split{window >> (2 * DIFFERENCE_BITS)};
-        const bool second{split != 0 && slot % RUN_WINDOW >= split};
-        difference = sign_extend_difference(second ? window >> DIFFERENCE_BITS : window);
-    } else {
-        std::uint32_t i{window & ~WINDOW_LISTED};
-        std::uint32_t run{lists[i]};
-        std::uint32_t next{lists[i + 1]};
-        while ((next >> 16) <= g) {
-            run = next;
-            next = lists[++i + 1];
-        }
-        difference = sign_extend_difference(run);
-    }
-    return static_cast<std::uint32_t>(static_cast<std::int32_t>(g) + difference);
+// `a` if `take_a`, else `b`, in PTX: the compiler would otherwise turn a choice between products
+// of a common factor into a product of the choice, one step longer for the rANS chain.
+__device__ __forceinline__ std::uint32_t select(bool take_a, std::uint32_t a, std::uint32_t b) {
+    std::uint32_t chosen;
+    asm("{\n\t.reg .pred p;\n\tsetp.ne.u32 p, %3, 0;\n\tselp.b32 %0, %1, %2, p;\n\t}"
+        : "=r"(chosen)
+        : "r"(a), "r"(b), "r"(static_cast<std::uint32_t>(take_a)));
+    return chosen;
 }
 
-// The shared memory of the clusters' windows and lists.
+// The table slot of `slot` (a cluster's first slot and the symbol's). Each step on the way from
+// the window's word to the result waits on the one before, so there are few of them: a slot
+// at `k` in its window is in the second run if the word is below the split k + 1 would make.
+__device__ __forceinline__ std::uint32_t window_slot(const std::uint32_t* windows,
+                                                     const std::uint16_t* listed,
+                                                     std::uint32_t slot) {
+    const std::uint32_t window{windows[slot / RUN_WINDOW]};
+    const std::uint32_t k{slot % RUN_WINDOW};
+    const bool second{window < (k + 1) << WINDOW_SPLIT_SHIFT};
+    std::uint32_t difference{second ? (window >> DIFFERENCE_BITS) & DIFFERENCE_MASK
+                                    : window & DIFFERENCE_MASK};
+    if (window >= LISTED << WINDOW_SPLIT_SHIFT) {
+        difference = listed[(window & ((1u << WINDOW_SPLIT_SHIFT) - 1)) * RUN_WINDOW + k];
+    }
+    return slot % ANS_TAB_SIZE + difference - DIFFERENCE_BIAS;
+}
+
+// The shared memory of the clusters' windows and listed differences.
 std::size_t window_bytes(std::uint32_t num_clusters) {
-    return (std::size_t{num_clusters} * WINDOWS_PER_CLUSTER + RUN_LIST_CAPACITY) *
-           sizeof(std::uint32_t);
+    return std::size_t{num_clusters} * WINDOWS_PER_CLUSTER * sizeof(std::uint32_t) +
+           std::size_t{LISTED_CAPACITY} * RUN_WINDOW * sizeof(std::uint16_t);
 }
 
 // One warp per stream, a chunk of tokens at a time from the stream's end. The
@@ -234,7 +234,7 @@ __global__ void code_streams_kernel(DeviceTokenCode code, DeviceTokenStreams str
                                     DeviceCodedStream* coded, bool use_windows) {
     // Raw storage: the entry codes' member initializers rule out a __shared__ array of them.
     __shared__ alignas(WarpScratch) unsigned char storage[WARPS_PER_BLOCK * sizeof(WarpScratch)];
-    // The windows, then the lists, as window_bytes() sizes them
+    // The windows, then the listed windows' differences, as window_bytes() sizes them
     extern __shared__ uint4 run_storage[];
     auto* const scratch_by_warp{reinterpret_cast<WarpScratch*>(storage)};
     const std::uint32_t warp{threadIdx.x / 32};
@@ -242,11 +242,11 @@ __global__ void code_streams_kernel(DeviceTokenCode code, DeviceTokenStreams str
     const std::uint32_t i{blockIdx.x * WARPS_PER_BLOCK + warp};
     constexpr bool ANS{std::is_same_v<Code, AnsEntryCode>};
     auto* const windows{reinterpret_cast<std::uint32_t*>(run_storage)};
-    auto* const lists{windows + code.num_clusters * WINDOWS_PER_CLUSTER};
+    auto* const listed{reinterpret_cast<std::uint16_t*>(windows + code.num_clusters * WINDOWS_PER_CLUSTER)};
     bool have_windows{false};
     if constexpr (ANS) {
         // Every thread of the block, before those without a stream leave
-        have_windows = use_windows && build_windows(code, windows, lists);
+        have_windows = use_windows && build_windows(code, windows, listed);
     }
     if (i >= streams.num_streams) {
         return;
@@ -291,21 +291,41 @@ __global__ void code_streams_kernel(DeviceTokenCode code, DeviceTokenStreams str
                 scratch.code[lane * TOKENS_PER_LANE + k] = codes[k];
             }
             __syncwarp();
-            if (lane == 0) {
+            // The chain, a copy for each way of looking up a slot, outside its loop
+            const auto run_chain{[&](auto table_slot) {
                 AnsEntryCode next{scratch.code[count - 1]};
                 for (std::uint32_t j{count}; j-- > 0;) {
                     const AnsEntryCode c{next};
                     if (j != 0) {
                         next = scratch.code[j - 1];
                     }
-                    const bool renormalize{(state >> (32 - ANS_LOG_TAB_SIZE)) >= c.freq};
+                    // The state is renormalized if its top table bits reach the frequency: if
+                    // above this, which for a frequency of ANS_TAB_SIZE it never is.
+                    const std::uint32_t threshold{
+                        (std::uint32_t{c.freq} << (32 - ANS_LOG_TAB_SIZE)) - 1};
+                    const bool renormalize{state > threshold};
                     scratch.renormalization[j] = renormalize ? 0x10000u | (state & 0xffffu) : 0u;
-                    const std::uint32_t x{renormalize ? state >> 16 : state};
-                    const auto v{
-                        static_cast<std::uint32_t>((x * c.reciprocal) >> RECIPROCAL_PRECISION)};
-                    const std::uint32_t slot{c.slot + x - v * c.freq};
-                    state = (v << ANS_LOG_TAB_SIZE) + (have_windows ? window_slot(windows, lists, slot)
-                                                                    : __ldg(code.reverse_map + slot));
+                    // Both quotients at once, as the comparison is made, rather than after it
+                    const std::uint32_t low{state >> 16};
+                    const auto quotient{[&](std::uint32_t x) {
+                        return static_cast<std::uint32_t>((x * c.reciprocal) >> RECIPROCAL_PRECISION);
+                    }};
+                    const std::uint32_t v_state{quotient(state)};
+                    const std::uint32_t v_low{quotient(low)};
+                    const std::uint32_t v{select(renormalize, v_low, v_state)};
+                    // Negated beforehand, rather than v after
+                    const std::uint32_t minus_freq{0u - c.freq};
+                    const std::uint32_t slot{select(renormalize, low, state) + c.slot + v * minus_freq};
+                    state = (v << ANS_LOG_TAB_SIZE) + table_slot(slot);
+                }
+            }};
+            if (lane == 0) {
+                if (have_windows) {
+                    run_chain([&](std::uint32_t slot) { return window_slot(windows, listed, slot); });
+                } else {
+                    run_chain([&](std::uint32_t slot) {
+                        return static_cast<std::uint32_t>(__ldg(code.reverse_map + slot));
+                    });
                 }
             }
             __syncwarp();

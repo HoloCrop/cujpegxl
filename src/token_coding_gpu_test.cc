@@ -179,7 +179,8 @@ void check_streams(const std::vector<std::vector<Token>>& tokens, bool expect_pr
     ASSERT_EQ(code.use_prefix_code, expect_prefix);
     if (scramble) {
         std::mt19937 rng{5};
-        for (auto c{code.reverse_map.begin()}; c != code.reverse_map.end(); c += bitstream::ANS_TAB_SIZE) {
+        for (auto c{code.reverse_map.begin()}; c != code.reverse_map.end();
+             c += bitstream::ANS_TAB_SIZE) {
             std::shuffle(c, c + bitstream::ANS_TAB_SIZE, rng);
         }
     }
