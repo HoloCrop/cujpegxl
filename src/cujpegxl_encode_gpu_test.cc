@@ -278,6 +278,8 @@ TEST(CujpegxlEncodeGpu, WaitsForInputStream) {
     cujpegxl_output expected_output{expected.data(), 0, expected.size()};
     cujpegxl_output actual_output{actual.data(), 0, actual.size()};
 
+    // Each file builds on the frames its encoder coded before, so each encode
+    // starts from a fresh encoder.
     cujpegxl_encoder* encoder{nullptr};
     ASSERT_EQ(cujpegxl_encoder_create(&config, 0, 1, &encoder), CUJPEGXL_OK);
     cujpegxl_output* received{nullptr};
@@ -285,6 +287,8 @@ TEST(CujpegxlEncodeGpu, WaitsForInputStream) {
                                            source.chroma_pitch, nullptr};
     ASSERT_EQ(cujpegxl_encoder_submit(encoder, &synchronized, &expected_output), CUJPEGXL_OK);
     ASSERT_EQ(cujpegxl_encoder_receive(encoder, &received), CUJPEGXL_OK);
+    cujpegxl_encoder_destroy(encoder);
+    ASSERT_EQ(cujpegxl_encoder_create(&config, 0, 1, &encoder), CUJPEGXL_OK);
 
     cudaStream_t stream{nullptr};
     ASSERT_EQ(cudaStreamCreateWithFlags(&stream, cudaStreamNonBlocking), cudaSuccess);
