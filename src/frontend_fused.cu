@@ -712,8 +712,33 @@ __device__ void rgb422_to_xyb(Rgb8View image, int x, int y, int width,
 constexpr size_t RGB_LUMA_FLOATS=TILE_FLOATS+128*9;
 constexpr size_t RGB_TILE_BYTES=(RGB_LUMA_FLOATS+2*TILE_FLOATS)*sizeof(float);
 static_assert(RGB_LUMA_FLOATS>=2*REGION_ROWS_FLOATS);
-__device__ inline void compact_rgb_tile(Rgb8View image,int width,int height,size_t bw,size_t bh,
-        float mul_pb,__half* coeffs,int8_t* acs,float* adaptive_field,uint32_t* histogram,float* scratch){
+
+// The 8-bit sRGB pixel the compact frontend codes, at a pixel inside the image.
+__device__ inline uchar3 compact_pixel(Rgb8View image, int x, int y, int, int) {
+    return reinterpret_cast<const uchar3*>(image.pixels + size_t(y) * image.pitch)[x];
+}
+
+// NV12 is BT.709 full-range Y'CbCr: its chroma is sampled at the pixel centre as in
+// nv12_pixel_to_xyb, and the pixel rounded to the sRGB an RGB8 input would hold.
+__device__ inline uchar3 compact_pixel(Nv12View image, int x, int y, int width, int height) {
+    const float yv{tex2D<float>(image.luma, x, y)};
+    const float2 c{tex2D<float2>(image.chroma,
+                                 fminf(fmaf(x, 0.5f, 0.25f), fmaf(width - 1, 0.5f, 0.25f)),
+                                 fminf(fmaf(y, 0.5f, 0.25f), fmaf(height - 1, 0.5f, 0.25f)))};
+    const float cb{c.x - CHROMA_CENTER};
+    const float cr{c.y - CHROMA_CENTER};
+    const auto to_u8 = [](float v) {
+        return static_cast<unsigned char>(__float2uint_rn(255.0f * clamp01(v)));
+    };
+    return make_uchar3(to_u8(yv + CR_TO_R * cr), to_u8(yv - CB_TO_G * cb - CR_TO_G * cr),
+                       to_u8(yv + CB_TO_B * cb));
+}
+
+template <typename View>
+__device__ inline void compact_rgb_tile(View image, int width, int height, size_t bw, size_t bh,
+                                        float mul_pb, __half* coeffs, int8_t* acs,
+                                        float* adaptive_field, uint32_t* histogram,
+                                        float* scratch) {
     const int tid=threadIdx.x,lane=tid%32,warp=tid/32;
     const size_t bx=blockIdx.x*TB,by=blockIdx.y*TB,plane=bw*bh*64;
     const int cols=int(min(bw-bx,size_t(TB))),rows=int(min(bh-by,size_t(TB)));
@@ -723,8 +748,7 @@ __device__ inline void compact_rgb_tile(Rgb8View image,int width,int height,size
     #pragma unroll
     for(int i=tid;i<TILE_SAMPLES;i+=FRONTEND_THREADS){
         const int row=i/32,sy=min(int(by*8)+row,height-1);
-        const auto* pixels=reinterpret_cast<const uchar3*>(image.pixels+size_t(sy)*image.pitch);
-        const auto v=pixels[x];
+        const auto v = compact_pixel(image, x, sy, width, height);
         const int y=(19595*v.x+38470*v.y+7471*v.z+32768)>>16;
         const int cb=(32768*v.z-11059*v.x-21709*v.y+8421375)>>16;
         const int cr=(32768*v.x-27439*v.y-5329*v.z+8421375)>>16;
@@ -756,7 +780,7 @@ __global__ void __launch_bounds__(FRONTEND_THREADS, FRONTEND_BLOCKS_PER_SM[COMPI
                           float add_pb, float qgsf, __half* __restrict__ coeffs,
                           std::int8_t* __restrict__ acs, float* __restrict__ adaptive_field,
                           std::uint32_t* __restrict__ field_histogram) {
-    constexpr bool compact=std::is_same_v<View,Rgb8View> && DCT_MMA;
+    constexpr bool compact = DCT_MMA;
     __shared__ __align__(16) unsigned char workspace_bytes[compact?RGB_TILE_BYTES:WORKSPACE_BYTES];
     if constexpr(compact){
         compact_rgb_tile(image,int(width),int(height),bw,bh,mul_pb,coeffs,acs,adaptive_field,
