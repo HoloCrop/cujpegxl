@@ -72,8 +72,7 @@ std::vector<std::int32_t> compact_dc(const DcFrame& fc) {
     return dc;
 }
 
-void set_first_block(DcFrame& fc, std::size_t bw, int side, std::size_t bx,
-                     std::size_t by) {
+void set_first_block(DcFrame& fc, std::size_t bw, int side, std::size_t bx, std::size_t by) {
     const std::size_t s{static_cast<std::size_t>(side) / 8};
     for (std::size_t dy{0}; dy < s; ++dy) {
         for (std::size_t dx{0}; dx < s; ++dx) {

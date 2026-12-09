@@ -96,8 +96,8 @@ std::vector<std::uint8_t> encode_codestream(std::uint32_t w, std::uint32_t h) {
     ok = ok && JxlEncoderSetColorEncoding(enc, &color) == JXL_ENC_SUCCESS;
     JxlEncoderFrameSettings* const settings{JxlEncoderFrameSettingsCreate(enc, nullptr)};
     const JxlPixelFormat format{3, JXL_TYPE_UINT8, JXL_NATIVE_ENDIAN, 0};
-    ok = ok &&
-         JxlEncoderAddImageFrame(settings, &format, rgb.data(), rgb.size()) == JXL_ENC_SUCCESS;
+    ok =
+        ok && JxlEncoderAddImageFrame(settings, &format, rgb.data(), rgb.size()) == JXL_ENC_SUCCESS;
     JxlEncoderCloseInput(enc);
     std::array<std::uint8_t, 1 << 16> buf{};
     while (ok) {
