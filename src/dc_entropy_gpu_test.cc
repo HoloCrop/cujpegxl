@@ -104,7 +104,7 @@ void check_matches_reference(const FrameCoefficients& fc) {
                                                 static_cast<std::int32_t>(fc.raw_quant_field));
     DcDeviceResult dev{};
     ASSERT_TRUE(dc_encode_device(compact_dc(fc), fc.acs, fc.ytox_map, fc.ytob_map, quant_field,
-                                 fc.width, fc.height, ref, OUT_CAPACITY, dev));
+                                 fc.width, fc.height, OUT_CAPACITY, dev));
     ASSERT_EQ(dev.group_sizes.size(), ref.groups.size());
 
     std::uint32_t offset{0};
@@ -159,7 +159,6 @@ TEST(DcEntropyGpu, MixedPartialStripMatchesReference) {
 
 TEST(DcEntropyGpu, Deterministic) {
     const FrameCoefficients fc{make_mixed_dc_frame(2560, 256)};
-    const DcReference ref{reference_dc_encode(fc)};
     const std::size_t blocks{(fc.width / 8) * (fc.height / 8)};
     const std::vector<std::int32_t> quant_field(blocks,
                                                 static_cast<std::int32_t>(fc.raw_quant_field));
@@ -167,9 +166,9 @@ TEST(DcEntropyGpu, Deterministic) {
     DcDeviceResult a{};
     DcDeviceResult b{};
     ASSERT_TRUE(dc_encode_device(compact_dc(fc), fc.acs, fc.ytox_map, fc.ytob_map, quant_field,
-                                 fc.width, fc.height, ref, OUT_CAPACITY, a));
+                                 fc.width, fc.height, OUT_CAPACITY, a));
     ASSERT_TRUE(dc_encode_device(compact_dc(fc), fc.acs, fc.ytox_map, fc.ytob_map, quant_field,
-                                 fc.width, fc.height, ref, OUT_CAPACITY, b));
+                                 fc.width, fc.height, OUT_CAPACITY, b));
     EXPECT_EQ(a.stream, b.stream);
     EXPECT_EQ(a.group_sizes, b.group_sizes);
     EXPECT_EQ(a.group_offsets, b.group_offsets);
@@ -177,18 +176,17 @@ TEST(DcEntropyGpu, Deterministic) {
 
 TEST(DcEntropyGpu, OverCapacityLeavesOutputUntouched) {
     const FrameCoefficients fc{make_mixed_dc_frame(2560, 256)};
-    const DcReference ref{reference_dc_encode(fc)};
     const std::size_t blocks{(fc.width / 8) * (fc.height / 8)};
     const std::vector<std::int32_t> quant_field(blocks,
                                                 static_cast<std::int32_t>(fc.raw_quant_field));
 
     DcDeviceResult fits{};
     ASSERT_TRUE(dc_encode_device(compact_dc(fc), fc.acs, fc.ytox_map, fc.ytob_map, quant_field,
-                                 fc.width, fc.height, ref, OUT_CAPACITY, fits));
+                                 fc.width, fc.height, OUT_CAPACITY, fits));
     const std::size_t short_capacity{fits.stream.size() - 1};
     DcDeviceResult over{};
     ASSERT_TRUE(dc_encode_device(compact_dc(fc), fc.acs, fc.ytox_map, fc.ytob_map, quant_field,
-                                 fc.width, fc.height, ref, short_capacity, over));
+                                 fc.width, fc.height, short_capacity, over));
     EXPECT_EQ(over.group_sizes, fits.group_sizes);
     EXPECT_EQ(over.stream, std::vector<std::uint8_t>(short_capacity, DC_OUT_SENTINEL));
 }

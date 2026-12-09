@@ -138,10 +138,12 @@ constexpr std::size_t DC_FIRST_BLOCK_STRIDE = DC_GROUP_BLOCKS * DC_GROUP_BLOCKS;
 // Per-DcGroup statistics that the DcGroup prefix codes and sections are built
 // from. All pointers are device pointers.
 //
-// `histograms` (2 * dc_num_groups * AC_HISTOGRAM_SIZE uint32, zeroed by the
-// call) receives first each group's DC symbol histogram, pooled over the 3 DC
-// channels (physical order Y, X, B) at block resolution, then each group's
-// AcMetadata token histogram, pooled over the samples of its YtoX, YtoB and
+// `histograms` (3 * dc_num_groups * AC_HISTOGRAM_SIZE uint32, zeroed by the
+// call) receives first, at 2 * g * AC_HISTOGRAM_SIZE, group g's DC symbol
+// histograms of the eight leaves of the fixed DC tree (64 symbols each): X and B,
+// at the even block columns, in leaves 0-3, Y, at every block, in leaves 4-7;
+// then, from 2 * dc_num_groups * AC_HISTOGRAM_SIZE, each group's AcMetadata
+// token histogram, pooled over the samples of its YtoX, YtoB and
 // ACS+QF channels: the per-tile CfL tokens, the per-first-block ACS strategy
 // tokens (row 0) and quant-field tokens (row 1). The all-zero EPF channel has a
 // leaf of its own in the AcMetadata MA tree and is not counted.
@@ -184,9 +186,11 @@ std::size_t dc_group_stats_scratch_bytes(std::size_t width, std::size_t height);
 // `quant_field` is the per-block quant integer buffer (device; bw*bh, block
 // raster order); its value at each block is written as the block's ACS+QF row-1
 // sample. `first_block_pos` / `first_block_counts` are the dc_group_stats
-// output for `acs`. Flattened per-group inputs (num_groups == dc_num_groups): `dc_depth` /
-// `acmeta_depth` are num_groups * AC_HISTOGRAM_SIZE uint8, `dc_bits` /
-// `acmeta_bits` likewise uint16. `blob_pre` / `blob_mid` are concatenated bytes
+// output for `acs`. Flattened per-group inputs (num_groups == dc_num_groups),
+// as build_dc_group_blobs_device builds them: `dc_depth` is num_groups * 2 *
+// AC_HISTOGRAM_SIZE uint8 (the eight DC codes of a group), `acmeta_depth`
+// num_groups * AC_HISTOGRAM_SIZE uint8, `dc_bits` / `acmeta_bits` likewise
+// uint16. `blob_pre` / `blob_mid` are concatenated bytes
 // indexed by `blob_pre_off` / `blob_mid_off` (byte offsets) with bit lengths
 // `blob_pre_bits` / `blob_mid_bits`.
 bool dc_encode_groups(const std::int32_t* dc, std::size_t width, std::size_t height,
