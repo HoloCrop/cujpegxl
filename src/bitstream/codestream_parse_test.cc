@@ -45,23 +45,29 @@ TEST(CodestreamHeaders, RoundTripsThroughLibjxlParsers) {
 
     jxl::CodecMetadata metadata{};
     ASSERT_TRUE(jxl::ReadImageMetadata(&br, &metadata.m));
-    EXPECT_TRUE(metadata.m.xyb_encoded);
+    EXPECT_FALSE(metadata.m.xyb_encoded);
     EXPECT_EQ(metadata.m.bit_depth.bits_per_sample, 8u);
+    EXPECT_FALSE(metadata.m.modular_16_bit_buffer_sufficient);
     EXPECT_TRUE(metadata.m.color_encoding.IsSRGB());
     metadata.size = size;
 
     // CustomTransformData follows ImageMetadata in the codestream.
     metadata.transform_data.nonserialized_xyb_encoded = metadata.m.xyb_encoded;
     ASSERT_TRUE(jxl::Bundle::Read(&br, &metadata.transform_data));
+    // The decoder jumps to a byte boundary before the frame header.
+    ASSERT_TRUE(br.JumpToByteBoundary());
 
     jxl::FrameHeader fh{&metadata};
     ASSERT_TRUE(jxl::ReadFrameHeader(&br, &fh));
     EXPECT_EQ(fh.encoding, jxl::FrameEncoding::kVarDCT);
     EXPECT_EQ(fh.frame_type, jxl::FrameType::kRegularFrame);
-    EXPECT_EQ(fh.color_transform, jxl::ColorTransform::kXYB);
+    EXPECT_EQ(fh.flags, jxl::FrameHeader::kSkipAdaptiveDCSmoothing);
+    EXPECT_EQ(fh.color_transform, jxl::ColorTransform::kYCbCr);
+    EXPECT_TRUE(fh.chroma_subsampling.Is422());
+    EXPECT_EQ(fh.upsampling, 1u);
     EXPECT_EQ(fh.passes.num_passes, 1u);
-    EXPECT_EQ(fh.x_qm_scale, 2u);
-    EXPECT_EQ(fh.b_qm_scale, 2u);
+    EXPECT_FALSE(fh.loop_filter.gab);
+    EXPECT_EQ(fh.loop_filter.epf_iters, 0u);
     EXPECT_TRUE(fh.is_last);
     ASSERT_TRUE(br.Close());
 }

@@ -12,15 +12,15 @@
 
 namespace cujpegxl::bitstream {
 
-// Emits the JXL codestream signature (0xFF 0x0A), SizeHeader and an all-default
-// ImageMetadata (8-bit, xyb_encoded, enumerated sRGB), matching libjxl's
-// WriteCodestreamHeaders for our fixed configuration. Byte-aligned on exit (the
-// decoder jumps to a byte boundary before the frame header).
+// Emits the JXL codestream signature (0xFF 0x0A), SizeHeader and an explicit
+// ImageMetadata (8-bit integer samples, 32-bit modular buffers, not
+// xyb_encoded, enumerated sRGB) and default CustomTransformData. Byte-aligned on
+// exit (the decoder jumps to a byte boundary before the frame header).
 void write_codestream_headers(BitWriter& w, std::uint32_t xsize, std::uint32_t ysize);
 
 // Emits a FrameHeader for a single-pass, full-frame, last kRegularFrame in
-// kVarDCT/kXYB with a neutral quant-matrix scale (x_qm_scale = b_qm_scale = 2)
-// and default loop filter. Not byte-aligned on exit.
+// kVarDCT/kYCbCr with 4:2:2 chroma subsampling, adaptive DC smoothing skipped
+// and the loop filter (Gaborish, EPF) disabled. Not byte-aligned on exit.
 void write_frame_header(BitWriter& w);
 
 // Emits the single-section TOC (no permutation) whose one entry is the byte
