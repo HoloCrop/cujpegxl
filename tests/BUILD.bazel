@@ -93,15 +93,17 @@ py_test(
 py_test(
     name = "ladder_conformance_test",
     srcs = ["ladder_conformance_test.py"],
-    args = ["/usr/bin/djxl"],
     data = ["//data:frames"],
-    imports = ["../python"],
+    imports = [
+        "../python",
+        "../tools/quality_benchmark",
+    ],
     tags = ["gpu"],
     deps = [
         ":reference",
         "//python:pycujpegxl",
         "//tools/corpus:corpus_prep_lib",
+        "//tools/quality_benchmark:pylibjxl",
         requirement("numpy"),
-        requirement("pillow"),
     ],
 )
