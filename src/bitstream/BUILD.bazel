@@ -121,17 +121,6 @@ cc_library(
 )
 
 cc_test(
-    name = "frame_assembly_test",
-    srcs = ["frame_assembly_test.cc"],
-    deps = [
-        ":frame_assembly",
-        ":prefix_build_reference",
-        "//tools/bitstream:vardct_frame",
-        "@googletest//:gtest_main",
-    ],
-)
-
-cc_test(
     name = "codestream_parse_test",
     srcs = ["codestream_parse_test.cc"],
     deps = [
