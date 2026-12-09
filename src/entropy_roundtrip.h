@@ -17,8 +17,7 @@ namespace cujpegxl {
 // quantized coefficients, their non-zero counts and order statistics (computed
 // on the host), runs ac_coeff_orders, ac_build_histogram, ac_token_layout,
 // ac_cluster_contexts and ac_pack_tokens (over the groups split into `batches`
-// batches), and downloads the results. Used by the GPU conformance test to diff
-// against the host bitstream reference.
+// batches), and downloads the results for the GPU tests.
 struct AcDeviceTokens {
     CoeffOrders orders{};
     std::vector<std::uint32_t> context_histograms{};
