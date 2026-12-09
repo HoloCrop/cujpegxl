@@ -331,8 +331,9 @@ TEST(EntropyGpu, ClusteringMatchesReference) {
 TEST(EntropyGpu, ContextMovesToTheClusterCodingItBest) {
     // `moving` starts in `kept`'s initial cluster, but its symbols are those of
     // `target`, alone in another initial cluster.
+    // Block contexts 0 and 2: the initial map splits odd from even ones.
     constexpr std::size_t kept{0};
-    constexpr std::size_t moving{1};
+    constexpr std::size_t moving{2};
     constexpr std::size_t target{4 * AC_NUM_BLOCK_CTX};
     ASSERT_EQ(ac_initial_cluster(kept), ac_initial_cluster(moving));
     ASSERT_NE(ac_initial_cluster(kept), ac_initial_cluster(target));
@@ -358,7 +359,7 @@ TEST(EntropyGpu, RefillSeparatesContextsOfOneInitialCluster) {
     // Alone in one initial cluster with disjoint symbols: the Lloyd assignments
     // keep them together, the refill moves one to an empty cluster.
     constexpr std::size_t first{0};
-    constexpr std::size_t second{1};
+    constexpr std::size_t second{2};
     ASSERT_EQ(ac_initial_cluster(first), ac_initial_cluster(second));
     std::vector<std::uint32_t> hist(AC_NUM_CONTEXTS * AC_CONTEXT_ALPHABET, 0);
     hist[first * AC_CONTEXT_ALPHABET] = 500;
