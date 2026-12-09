@@ -38,7 +38,8 @@ inline constexpr int AC_COST_FRAC_BITS = 20;
 
 // The luma/chroma split of the block contexts, the non-zero-count contexts in
 // four bands of the predicted count and the coefficient contexts in twelve of
-// the zero-density context: 2 * 4 + 2 * 12 clusters.
+// the zero-density context: 2 * 4 + 2 * 12 clusters, each split in two by the
+// parity of the block context (cluster c and c + 32).
 CUJPEGXL_ACC_HD inline std::uint32_t ac_initial_cluster(std::uint32_t context) {
     const std::uint32_t count_contexts{AC_NUM_BLOCK_CTX * AC_NON_ZERO_BUCKETS};
     if (context < count_contexts) {
