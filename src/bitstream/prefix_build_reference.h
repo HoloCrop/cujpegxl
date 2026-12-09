@@ -35,6 +35,17 @@ DcGroupBlobs build_dc_group_blobs(std::size_t width, std::size_t height,
                                   const std::uint32_t* acmeta_histograms,
                                   const std::size_t* first_block_counts = nullptr);
 
+// The header blobs and prefix codes of the format build_dc_group_blobs_device
+// emits: the pre blob is the fixed DC tree (14 leaves in 8 clusters) with the
+// eight DC prefix codes of the group, `dc_histograms` holding eight 64-symbol
+// histograms per group (num_dc_groups * 2 * HISTOGRAM_STRIDE, the layout of
+// `dc_depth` / `dc_bits` too); the mid blob is the fixed four-leaf AcMetadata
+// tree whose third leaf, in the second cluster, codes `acmeta_histograms`.
+DcGroupBlobs build_fixed_dc_group_blobs(std::size_t width, std::size_t height,
+                                        const std::uint32_t* dc_histograms,
+                                        const std::uint32_t* acmeta_histograms,
+                                        const std::size_t* first_block_counts);
+
 }  // namespace cujpegxl::bitstream
 
 #endif  // CUJPEGXL_SRC_BITSTREAM_PREFIX_BUILD_REFERENCE_H_

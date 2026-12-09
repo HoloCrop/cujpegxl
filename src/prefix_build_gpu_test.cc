@@ -2,9 +2,9 @@
 // SPDX-License-Identifier: BSD-3-Clause
 
 // Asserts the warp-cooperative on-device prefix-code build (prefix_build.cu)
-// reproduces the serial host reference (build_dc_group_blobs) byte-for-byte over histograms
-// spanning every Huffman path: empty, single symbol, the <=4-symbol simple form, the complex
-// code-length-code form, the full 256-symbol alphabet, and trees exceeding the depth limit.
+// reproduces the serial host reference (build_fixed_dc_group_blobs) byte-for-byte over
+// histograms spanning every Huffman path: empty, single symbol, the <=4-symbol simple form, the
+// complex code-length-code form, the full alphabet, and trees exceeding the depth limit.
 
 #include <algorithm>
 #include <cstdint>
@@ -33,43 +33,49 @@ struct Lcg {
     }
 };
 
-// Fills one HISTOGRAM_STRIDE histogram with a pattern selected by `pattern`,
-// covering each distinct prefix-code path.
-void fill_histogram(std::uint32_t* h, int pattern, Lcg& rng) {
-    for (std::size_t i{0}; i < HISTOGRAM_STRIDE; ++i) {
+// The DC prefix codes of a group, one per cluster of the fixed DC tree, each
+// over DC_CODE_ALPHABET symbols.
+constexpr std::size_t DC_CODES{8};
+constexpr std::size_t DC_CODE_ALPHABET{64};
+constexpr std::size_t DC_STRIDE{DC_CODES * DC_CODE_ALPHABET};
+
+// Fills one histogram of `length` (64 or 256) symbols with a pattern selected
+// by `pattern`, covering each distinct prefix-code path.
+void fill_histogram(std::uint32_t* h, std::size_t length, int pattern, Lcg& rng) {
+    for (std::size_t i{0}; i < length; ++i) {
         h[i] = 0;
     }
     switch (pattern % 7) {
         case 0:  // empty (alphabet 1, no code)
             break;
         case 1:  // single symbol
-            h[rng.next() % HISTOGRAM_STRIDE] = 1 + rng.next() % 1000;
+            h[rng.next() % length] = 1 + rng.next() % 1000;
             break;
         case 2:  // two symbols (simple form)
             h[3] = 10;
-            h[200] = 4;
+            h[length * 3 / 4] = 4;
             break;
         case 3:  // four symbols (simple form boundary)
             h[0] = 7;
             h[1] = 3;
-            h[50] = 9;
-            h[255] = 1;
+            h[length / 5] = 9;
+            h[length - 1] = 1;
             break;
         case 4: {  // sparse many symbols (complex code-length form)
             const int n{5 + static_cast<int>(rng.next() % 40)};
             for (int k{0}; k < n; ++k) {
-                h[rng.next() % HISTOGRAM_STRIDE] += 1 + rng.next() % 500;
+                h[rng.next() % length] += 1 + rng.next() % 500;
             }
             break;
         }
         case 5:  // full alphabet, skewed counts
-            for (std::size_t i{0}; i < HISTOGRAM_STRIDE; ++i) {
+            for (std::size_t i{0}; i < length; ++i) {
                 h[i] = 1 + rng.next() % (i + 2);
             }
             break;
         case 6:  // geometric counts: the unlimited tree exceeds the 15-bit depth limit
             for (std::size_t i{0}; i < 24; ++i) {
-                h[rng.next() % 8 + 10 * i] = 1u << i;
+                h[(rng.next() % 8 + 10 * i) % length] += 1u << i;
             }
             break;
     }
@@ -99,15 +105,19 @@ std::size_t byte_span(std::uint32_t nbits) {
 
 void check_dc_group_blobs(std::size_t width, std::size_t height, Lcg& rng) {
     const std::size_t num_dc{bitstream::dc_group_count(width, height)};
-    std::vector<std::uint32_t> dc_hist(num_dc * HISTOGRAM_STRIDE);
+    std::vector<std::uint32_t> dc_hist(num_dc * DC_STRIDE);
     std::vector<std::uint32_t> am_hist(num_dc * HISTOGRAM_STRIDE);
     std::vector<std::size_t> fbc(num_dc);
     const std::size_t bw{width / 8};
     const std::size_t bh{height / 8};
     const std::size_t xdg{(bw + 255) / 256};
     for (std::size_t g{0}; g < num_dc; ++g) {
-        fill_histogram(dc_hist.data() + g * HISTOGRAM_STRIDE, static_cast<int>(g) + 1, rng);
-        fill_histogram(am_hist.data() + g * HISTOGRAM_STRIDE, static_cast<int>(g) + 3, rng);
+        for (std::size_t c{0}; c < DC_CODES; ++c) {
+            fill_histogram(dc_hist.data() + g * DC_STRIDE + c * DC_CODE_ALPHABET, DC_CODE_ALPHABET,
+                           static_cast<int>(g + c) + 1, rng);
+        }
+        fill_histogram(am_hist.data() + g * HISTOGRAM_STRIDE, HISTOGRAM_STRIDE,
+                       static_cast<int>(g) + 3, rng);
         const std::size_t gx{g % xdg};
         const std::size_t gy{g / xdg};
         const std::size_t dgw{std::min<std::size_t>(256, bw - gx * 256)};
@@ -116,12 +126,13 @@ void check_dc_group_blobs(std::size_t width, std::size_t height, Lcg& rng) {
         fbc[g] = 1 + (rng.next() % total);
     }
 
-    const DcGroupBlobs host{
-        bitstream::build_dc_group_blobs(width, height, dc_hist.data(), am_hist.data(), fbc.data())};
+    const DcGroupBlobs host{bitstream::build_fixed_dc_group_blobs(width, height, dc_hist.data(),
+                                                                  am_hist.data(), fbc.data())};
 
     std::uint32_t* d_dc_hist{device_upload(dc_hist)};
     std::uint32_t* d_am_hist{device_upload(am_hist)};
     std::size_t* d_fbc{device_upload(fbc)};
+    DcPrefixFragment* d_fragments{nullptr};
     std::uint8_t* d_dc_depth{nullptr};
     std::uint16_t* d_dc_bits{nullptr};
     std::uint8_t* d_am_depth{nullptr};
@@ -132,9 +143,10 @@ void check_dc_group_blobs(std::size_t width, std::size_t height, Lcg& rng) {
     std::uint8_t* d_mid{nullptr};
     std::uint32_t* d_mid_off{nullptr};
     std::uint32_t* d_mid_bits{nullptr};
-    ASSERT_EQ(cudaMalloc(&d_dc_depth, num_dc * HISTOGRAM_STRIDE), cudaSuccess);
-    ASSERT_EQ(cudaMalloc(&d_dc_bits, num_dc * HISTOGRAM_STRIDE * sizeof(std::uint16_t)),
+    ASSERT_EQ(cudaMalloc(&d_fragments, (2 + DC_CODES * num_dc) * sizeof(DcPrefixFragment)),
               cudaSuccess);
+    ASSERT_EQ(cudaMalloc(&d_dc_depth, num_dc * DC_STRIDE), cudaSuccess);
+    ASSERT_EQ(cudaMalloc(&d_dc_bits, num_dc * DC_STRIDE * sizeof(std::uint16_t)), cudaSuccess);
     ASSERT_EQ(cudaMalloc(&d_am_depth, num_dc * HISTOGRAM_STRIDE), cudaSuccess);
     ASSERT_EQ(cudaMalloc(&d_am_bits, num_dc * HISTOGRAM_STRIDE * sizeof(std::uint16_t)),
               cudaSuccess);
@@ -145,12 +157,13 @@ void check_dc_group_blobs(std::size_t width, std::size_t height, Lcg& rng) {
     ASSERT_EQ(cudaMalloc(&d_mid_off, num_dc * sizeof(std::uint32_t)), cudaSuccess);
     ASSERT_EQ(cudaMalloc(&d_mid_bits, num_dc * sizeof(std::uint32_t)), cudaSuccess);
 
-    ASSERT_TRUE(build_dc_group_blobs_device(width, height, d_dc_hist, d_am_hist, d_fbc, d_dc_depth,
-                                            d_dc_bits, d_am_depth, d_am_bits, d_pre, d_pre_off,
-                                            d_pre_bits, d_mid, d_mid_off, d_mid_bits, nullptr));
+    ASSERT_TRUE(build_dc_group_blobs_device(width, height, d_fragments, true, nullptr, d_dc_hist,
+                                            d_am_hist, d_fbc, d_dc_depth, d_dc_bits, d_am_depth,
+                                            d_am_bits, d_pre, d_pre_off, d_pre_bits, d_mid,
+                                            d_mid_off, d_mid_bits, nullptr));
 
-    const auto dev_dc_depth{device_download(d_dc_depth, num_dc * HISTOGRAM_STRIDE)};
-    const auto dev_dc_bits{device_download(d_dc_bits, num_dc * HISTOGRAM_STRIDE)};
+    const auto dev_dc_depth{device_download(d_dc_depth, num_dc * DC_STRIDE)};
+    const auto dev_dc_bits{device_download(d_dc_bits, num_dc * DC_STRIDE)};
     const auto dev_am_depth{device_download(d_am_depth, num_dc * HISTOGRAM_STRIDE)};
     const auto dev_am_bits{device_download(d_am_bits, num_dc * HISTOGRAM_STRIDE)};
     const auto dev_pre{device_download(d_pre, num_dc * DC_BLOB_STRIDE)};
@@ -179,6 +192,7 @@ void check_dc_group_blobs(std::size_t width, std::size_t height, Lcg& rng) {
     cudaFree(d_dc_hist);
     cudaFree(d_am_hist);
     cudaFree(d_fbc);
+    cudaFree(d_fragments);
     cudaFree(d_dc_depth);
     cudaFree(d_dc_bits);
     cudaFree(d_am_depth);
