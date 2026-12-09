@@ -473,7 +473,7 @@ __global__ void dc_code_fragments(const std::uint32_t* dc_hist, DcPrefixFragment
 
 // One warp per (Dc group, blob): even blocks build the group's pre blob (DC
 // prefix code), odd blocks its mid blob (AcMetadata prefix code). Mirrors
-// detail::serialize_dc_pre / serialize_dc_mid.
+// bitstream::build_fixed_dc_group_blobs.
 __global__ void dc_group_blobs_kernel(std::size_t bw, std::size_t bh, std::size_t xdg,
                                       const DcPrefixFragment* fragments, const std::uint32_t* dc_hist, const std::uint32_t* am_hist,
                                       const std::size_t* fbc, std::uint8_t* dc_depth,
