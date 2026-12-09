@@ -101,11 +101,6 @@ cc_test(
 )
 
 cc_library(
-    name = "exact_div",
-    hdrs = ["exact_div.cuh"],
-)
-
-cc_library(
     name = "warp_scan",
     hdrs = ["warp_scan.cuh"],
 )
@@ -237,7 +232,6 @@ cuda_library(
         ":trained_block_contexts",
         ":cfl",
         ":coeff_order",
-        ":exact_div",
         ":quant_consts",
         ":round_to_int",
         ":vardct_layout",
@@ -307,24 +301,8 @@ cc_binary(
 
 cc_library(
     name = "quant_consts",
-    hdrs = [
-        "dequant_weight_pairs.h",
-        "quant_calibration.h",
-        "quant_weights_dct16.h",
-        "quant_weights_dct32.h",
-        "quant_weights_dct8.h",
-    ],
+    hdrs = ["quant_calibration.h"],
     deps = [":device_table"],
-)
-
-cc_binary(
-    name = "quant_weights_dump",
-    testonly = True,
-    srcs = ["quant_weights_dump.cc"],
-    deps = [
-        ":dump_io",
-        ":quant_consts",
-    ],
 )
 
 cuda_library(
@@ -339,7 +317,6 @@ cuda_library(
     deps = [
         ":dct_impl",
         ":dct_mma_impl",
-        ":exact_div",
         ":gpu_arch",
         ":quant_consts",
         ":transform_select_impl",

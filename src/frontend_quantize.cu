@@ -6,14 +6,11 @@
 
 #include <cmath>
 #include <cstddef>
-#include <limits>
 
 #include <cuda_runtime.h>
 
 #include "cfl.h"
 #include "coeff_order.h"
-#include "dequant_weight_pairs.h"
-#include "exact_div.cuh"
 #include "quant_calibration.h"
 #include "round_to_int.h"
 #include "vardct_layout.h"
@@ -23,98 +20,6 @@ namespace {
 
 std::size_t ceil_div(std::size_t a, std::size_t b) {
     return (a + b - 1) / b;
-}
-
-// The per-coefficient quantization tables hold the coefficients of the DCT8,
-// DCT16 and DCT32 transforms back to back.
-constexpr std::uint32_t DCT16_ENTRY_OFFSET = 64;
-constexpr std::uint32_t DCT32_ENTRY_OFFSET = DCT16_ENTRY_OFFSET + 256;
-constexpr std::uint32_t TABLE_ENTRIES = DCT32_ENTRY_OFFSET + 1024;
-
-__host__ __device__ constexpr std::uint32_t table_entry(std::uint32_t side, std::uint32_t raw) {
-    return (side == 32 ? DCT32_ENTRY_OFFSET : (side == 16 ? DCT16_ENTRY_OFFSET : 0u)) + raw;
-}
-
-struct alignas(sizeof(float4)) WeightPairTable {
-    DequantWeightPair w[3][TABLE_ENTRIES];
-};
-
-template <std::size_t COEFFS>
-constexpr void copy_weight_pairs(const DequantWeightPairs<COEFFS>& pairs, std::uint32_t side,
-                                 WeightPairTable* table) {
-    for (std::size_t c{0}; c < 3; ++c) {
-        for (std::uint32_t raw{0}; raw < COEFFS; ++raw) {
-            table->w[c][table_entry(side, raw)] = pairs.w[c][raw];
-        }
-    }
-}
-
-constexpr WeightPairTable make_weight_pair_table() {
-    WeightPairTable table{};
-    copy_weight_pairs(DCT8_DEQUANT_PAIRS, 8, &table);
-    copy_weight_pairs(DCT16_DEQUANT_PAIRS, 16, &table);
-    copy_weight_pairs(DCT32_DEQUANT_PAIRS, 32, &table);
-    return table;
-}
-
-// The dead-zone threshold of each coefficient, [0] for X and B (which share
-// it) and [1] for Y. A coefficient of the low-frequency corner (fx, fy < N/8),
-// carried as DC, has an infinite threshold: it quantizes to 0, with a zero Y
-// roundtrip.
-struct alignas(sizeof(float2)) ThresholdTable {
-    float t[2][TABLE_ENTRIES];
-};
-
-constexpr ThresholdTable make_threshold_table() {
-    ThresholdTable table{};
-    for (const std::uint32_t side : {8u, 16u, 32u}) {
-        for (std::uint32_t raw{0}; raw < side * side; ++raw) {
-            const bool llf{raw / side < side / 8 && raw % side < side / 8};
-            for (std::uint32_t luma{0}; luma < 2; ++luma) {
-                table.t[luma][table_entry(side, raw)] =
-                    llf ? std::numeric_limits<float>::infinity()
-                        : ac_deadzone(side, luma).threshold(raw);
-            }
-        }
-    }
-    return table;
-}
-
-// In global memory: the lanes of a warp read different entries, which
-// constant memory would serialize.
-__device__ const WeightPairTable WEIGHT_PAIRS{make_weight_pair_table()};
-__device__ const ThresholdTable THRESHOLDS{make_threshold_table()};
-
-// The quantization parameters of a lane's two adjacent slots, from table
-// entries `entry` and `entry + 1` (`entry` even).
-struct LaneWeightPairs {
-    DequantWeightPair slot[2];
-};
-
-__device__ inline LaneWeightPairs lane_weight_pairs(std::uint32_t channel, std::uint32_t entry) {
-    const float4 w{__ldg(reinterpret_cast<const float4*>(&WEIGHT_PAIRS.w[channel][entry]))};
-    return {{{w.x, w.y}, {w.z, w.w}}};
-}
-
-struct LaneThresholds {
-    float slot[2];
-};
-
-__device__ inline LaneThresholds lane_thresholds(std::uint32_t luma, std::uint32_t entry) {
-    const float2 t{__ldg(reinterpret_cast<const float2*>(&THRESHOLDS.t[luma][entry]))};
-    return {{t.x, t.y}};
-}
-
-__device__ inline int quantize_deadzone(float steps, float threshold) {
-    return fabsf(steps) < threshold ? 0 : round_to_int(steps);
-}
-
-// Choose the smallest number of unit coefficients that recovers at least as
-// much squared-error reduction as scalar quantization in this channel and group.
-__device__ inline int allocate_units(float value, const DequantWeightPair weight, float threshold,
-                                     float quant, float unit) {
-    const float steps = div_rn(value * quant, weight.weight, weight.inv_weight);
-    return isfinite(threshold) ? round_to_int(steps) : 0;
 }
 
 #include "spectral_quant_tables.cuh"

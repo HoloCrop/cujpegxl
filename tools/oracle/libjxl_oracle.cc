@@ -195,31 +195,6 @@ int run_coefforder(std::size_t block_dim, const char* out_path) {
     return write_planar(out_path, order) ? 0 : 1;
 }
 
-// Writes libjxl's default dequant matrix for the square DCTNxN strategy
-// (3 channels x block_dim*block_dim coefficients, in libjxl transposed-raster
-// order) as float32, for the encoder to reuse as its quant weights.
-int run_quantmatrix(std::size_t block_dim, const char* out_path) {
-    if (block_dim != 8 && block_dim != 16 && block_dim != 32) {
-        std::fprintf(stderr, "oracle: quantmatrix block dim must be 8, 16, or 32\n");
-        return 2;
-    }
-    JxlMemoryManager memory_manager{nullptr, &oracle_alloc, &oracle_free};
-    jxl::DequantMatrices dm{};
-    if (!dm.EnsureComputed(&memory_manager, ~0u)) {
-        std::fprintf(stderr, "oracle: EnsureComputed failed\n");
-        return 1;
-    }
-    const std::size_t coeffs_per_block{block_dim * block_dim};
-    std::vector<float> weights(3 * coeffs_per_block);
-    for (std::size_t c{0}; c < 3; ++c) {
-        const float* matrix{dm.Matrix(square_strategy(block_dim), c)};
-        for (std::size_t k{0}; k < coeffs_per_block; ++k) {
-            weights[c * coeffs_per_block + k] = matrix[k];
-        }
-    }
-    return write_planar(out_path, weights) ? 0 : 1;
-}
-
 bool read_bytes(const char* path, std::vector<std::uint8_t>* out) {
     std::FILE* file{std::fopen(path, "rb")};
     if (file == nullptr) {
@@ -325,17 +300,13 @@ int main(int argc, char** argv) {
     if ((argc == 3 || argc == 4) && std::strcmp(argv[1], "cfl") == 0) {
         return run_cfl(argv[2], argc == 4 ? argv[3] : nullptr);
     }
-    if (argc == 4 && std::strcmp(argv[1], "quantmatrix") == 0) {
-        return run_quantmatrix(parse_dim(argv[2]), argv[3]);
-    }
 
     std::fprintf(stderr,
                  "usage: %s xyb <width> <height> <in_srgb_f32> <out_xyb_f32>\n"
                  "       %s dctn <block_dim> <width> <height> <in_xyb_f32> <out_coeff_f32>\n"
                  "       %s dcfromllf <block_dim> <in_coeff_f32> <out_dc_f32>\n"
                  "       %s coefforder <block_dim> <out_order_u32>\n"
-                 "       %s cfl <out_ratios_f32> [<dc_global>]\n"
-                 "       %s quantmatrix <block_dim> <out_weights_f32>\n",
-                 argv[0], argv[0], argv[0], argv[0], argv[0], argv[0]);
+                 "       %s cfl <out_ratios_f32> [<dc_global>]\n",
+                 argv[0], argv[0], argv[0], argv[0], argv[0]);
     return 2;
 }
