@@ -154,15 +154,19 @@ INSTANTIATE_TEST_SUITE_P(Ladder, EncodeLadder,
                                          std::make_pair(std::size_t{1280}, std::size_t{720}),
                                          std::make_pair(std::size_t{1920}, std::size_t{1080})));
 
+// Each frame's codebook and coefficient orders build on the frames the encoder
+// coded before it, so a repeated frame need not repeat its bytes; the same
+// input sequence does, frame by frame, through a fresh encoder.
 TEST(Encode, Deterministic) {
     const std::size_t w{1280};
     const std::size_t h{720};
     DeviceNv12 nv12{};
     ASSERT_TRUE(upload_nv12(w, h, nv12));
-    FrameEncoder encoder{0, device_arch(), 4, 1};
-    const std::vector<std::uint8_t> a{encode(encoder, nv12, w, h)};
-    const std::vector<std::uint8_t> b{encode(encoder, nv12, w, h)};
-    EXPECT_EQ(a, b);
+    FrameEncoder first{0, device_arch(), 4, 1};
+    FrameEncoder second{0, device_arch(), 4, 1};
+    for (int frame{0}; frame < 3; ++frame) {
+        EXPECT_EQ(encode(first, nv12, w, h), encode(second, nv12, w, h)) << "frame " << frame;
+    }
 }
 
 TEST(Encode, IndependentOfWorkerThreads) {
